@@ -43,6 +43,9 @@ kind_agents_tools: {}
 # Versions must be in the operator's catalogue (images/operator/toolchain.go). custom (#598): names of
 # the toolchains of the operator role, for example {alice: {custom: [shell-tools]}}.
 kind_agents_toolchain: {}
+# own egress hosts per agent (#599): {alice: [objects.githubusercontent.com, .example.org]}, the Agent's
+# spec.egressHosts, on top of kind_agents_egress_hosts and for that agent only; an agent not named: the instance list only
+kind_agents_agent_hosts: {}
 # retries of a job stopped by the infrastructure per agent (#593, #616): {alice: {infrastructure: 4}}; diagnostics per
 # agent (#588, #616): {alice: {resources: true, intervalSeconds: 60}}; an agent not named: no field (operator defaults)
 kind_agents_retries: {}
