@@ -40,6 +40,10 @@
         texts: "{{ dict(item.files | map(attribute='path') | zip(query('ansible.builtin.file', *(item.files | map(attribute='path'))))) }}"
 
     - name: Check the output
+      vars:
+        op_env: >-
+          {{ (docs.gke | selectattr('kind', 'equalto', 'Deployment') | selectattr('metadata.name', 'equalto', 'agentdev-operator')
+             | first).spec.template.spec.containers[0].env | items2dict(key_name='name', value_name='value') }}
       ansible.builtin.assert:
         that:
           - docs.gke | selectattr('kind', 'equalto', 'Secret') | list | length == 0
@@ -108,6 +112,9 @@
           - "'rendered-without-secret' not in (docs.gke | to_json)"
           - (files.results[0].files | map(attribute='path') | map('basename') | sort | first) == '00-namespaces.yaml'
           - lookup('ansible.builtin.file', out ~ '/gke/SECRETS.md') is search('agent-alice-proxy')
+          # #206: the harness guide inputs of the operator; registry cache and obs-mcp are off in the example instance
+          - op_env.REGISTRY_PROXY == 'off'
+          - op_env.OBS_MCP_PROBES == 'false'
           - lookup('ansible.builtin.file', out ~ '/gke/SECRETS.md') is search('claude-bob')
           - lookup('ansible.builtin.file', out ~ '/gke/SECRETS.md') is search('exec-tf-prod-forge')
           - lookup('ansible.builtin.file', out ~ '/gke/SECRETS.md') is search('agentdev-platform \\| platform-db')
@@ -304,7 +311,7 @@
       go: https://europe-west4-go.pkg.dev/my-agentdev/agentdev-go/
     upstreams: [registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org, sum.golang.org]
     cases:
-      rc_cluster: {registry_proxy: cluster}
+      rc_cluster: {registry_proxy: cluster, obs_mcp: {enabled: true, prometheus_url: "http://prometheus.monitoring.svc:9090"}}
       rc_ar:
         registry_proxy: artifact_registry
         registry_proxy_artifact_registry: "{{ ar }}"
@@ -343,6 +350,11 @@
         ar_sa: "{{ docs.rc_ar | selectattr('kind', 'equalto', 'ServiceAccount') | selectattr('metadata.name', 'equalto', 'registry-cache') | list }}"
         ext_es: "{{ docs.rc_ext | selectattr('kind', 'equalto', 'ExternalSecret') | selectattr('metadata.name', 'equalto', 'registry-cache-pypi') | list }}"
         rc_secrets_md: "{{ lookup('ansible.builtin.file', out ~ '/rc_cluster/SECRETS.md') }}"
+        op_env: >-
+          {{ dict(cases.keys() | map('extract', docs) | map('selectattr', 'kind', 'equalto', 'Deployment')
+             | map('selectattr', 'metadata.name', 'equalto', 'agentdev-operator') | map('first')
+             | map(attribute='spec.template.spec.containers') | map('first') | map(attribute='env')
+             | map('items2dict', key_name='name', value_name='value') | zip(cases.keys()) | map('reverse')) }}
       ansible.builtin.assert:
         that:
           - docs.rc_cluster | selectattr('kind', 'equalto', 'Secret') | list | length == 0
@@ -378,6 +390,11 @@
           - ext_es[0].spec.secretStoreRef.name == 'agentdev-platform-secrets'
           - ext_es[0].spec.data | map(attribute='secretKey') | list == ['password']
           - ext_es[0].spec.data | map(attribute='remoteRef.key') | list == ['registry-cache-pypi']
+          # #206: the operator names the cache in the harness guide; obs-mcp with PROBE_URL lets the guide list server checks
+          - op_env.rc_cluster.REGISTRY_PROXY == 'cluster'
+          - op_env.rc_ar.REGISTRY_PROXY == 'artifact_registry'
+          - op_env.rc_cluster.OBS_MCP_PROBES == 'true'
+          - op_env.rc_ar.OBS_MCP_PROBES == 'false'
         quiet: true
 
     - name: Kubeconform (strict; CRD types without a schema are skipped)

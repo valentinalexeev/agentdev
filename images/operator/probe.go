@@ -254,6 +254,12 @@ type catalogueEntry struct {
 	Sensitive   bool     `json:"sensitive,omitempty"`
 }
 
+// probeListed is the filter of the catalogue: a Ready target of a valid, unpaused SSH executor. The harness guide
+// (#206) lists checks with the same function, so the guide and server_checks agree.
+func probeListed(t *v1.SSHTarget, e *v1.Executor) bool {
+	return t.Status.Phase == "Ready" && t.Spec.Executor == e.Name && e.Spec.SSH && !e.Spec.Paused && validExecutor(e) == ""
+}
+
 // Catalogue lists the checks of every Ready target.
 func (s *ProbeServer) Catalogue(ctx context.Context) []catalogueEntry {
 	var ts v1.SSHTargetList
@@ -267,7 +273,7 @@ func (s *ProbeServer) Catalogue(ctx context.Context) []catalogueEntry {
 		}
 		var e v1.Executor
 		if err := s.P.Direct.Get(ctx, client.ObjectKey{Namespace: s.P.C.NS, Name: t.Spec.Executor}, &e); err != nil ||
-			!e.Spec.SSH || e.Spec.Paused || validExecutor(&e) != "" {
+			!probeListed(&t, &e) {
 			continue
 		}
 		for _, pr := range e.Spec.Probes {

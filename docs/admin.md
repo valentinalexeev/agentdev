@@ -518,6 +518,11 @@ The guide shows these items:
 - The executors of the repository of the agent.
 - The server checks of these executors (#205), at most 20 lines. The guide tells the agent to use the MCP tools
   `server_checks` and `server_check` of obs-mcp. It tells the agent not to use `ssh`, `curl` or `/proc`.
+  The guide shows the checks only when all of these conditions are true:
+  - `obs_mcp.enabled` is `true` and `obs_mcp.server_checks` is not `false`. The playbooks set `OBS_MCP_PROBES` of
+    the operator from these values.
+  - The executor is valid, has `ssh: true` and is not paused.
+  - The executor has an SSHTarget in the `Ready` phase. The `server_checks` tool uses the same conditions.
 
 The fixed part of the guide is in the operator image. You cannot edit it.
 
@@ -532,7 +537,8 @@ Do this task when the guide must show a different list of hosts, a registry cach
 1. Change the setting that the guide shows:
    - For the hosts, change the egress allow-list. Refer to *Egress allow-list*.
    - For the registry cache, set `registry_proxy`. Refer to *Configure the registry cache*.
-   - For the server checks, change `probes` of the executor. Refer to *Add a server check*.
+   - For the server checks, change `probes` of the executor. Refer to *Add a server check*. Make sure that obs-mcp
+     is on (`obs_mcp.enabled: true`) and that the SSHTarget of the executor is `Ready`.
 2. Deploy the operator again:
    - On `kind`, run `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml --tags operator`.
    - On GKE, run the Ansible playbook `deploy.yml`.

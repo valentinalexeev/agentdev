@@ -51,6 +51,8 @@ type Defaults struct {
 	AgentEgressHosts, ExecNS string
 	// RegistryProxy (#203, REGISTRY_PROXY): off, cluster or artifact_registry; the guide names the cache when it is on
 	RegistryProxy string
+	// ServerChecks (#206, OBS_MCP_PROBES): obs-mcp is deployed with PROBE_URL, so the guide may list server checks
+	ServerChecks bool
 	// ephemeral-storage of agent pods (#251 part 3): agent request and limit, forge mirror emptyDir and forge limit;
 	// empty or invalid: the defaults in render.go
 	AgentEphemeralRequest, AgentEphemeralLimit, ForgeMirrorLimit, ForgeEphemeralLimit string
@@ -194,8 +196,12 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// the StatefulSet: it is logged and retried, and the pod starts with the security rules only meanwhile.
 	guideRetry := false
 	execs, err := r.executorsFor(ctx, &a)
+	var targets []v1.SSHTarget
 	if err == nil {
-		err = r.writeGuide(ctx, a.Namespace, a.Name, r.guideText(&a, execs))
+		targets, err = r.sshTargets(ctx)
+	}
+	if err == nil {
+		err = r.writeGuide(ctx, a.Namespace, a.Name, r.guideText(&a, execs, targets))
 	}
 	if err != nil {
 		l.Error(err, "harness guide not written, will retry", "agent", a.Name)
@@ -424,6 +430,10 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.D.ExecNS != "" {
 		// an Executor changes the harness guide of the agents on its repository (#206)
 		b = b.Watches(&v1.Executor{}, handler.EnqueueRequestsFromMapFunc(r.agentsOfExecutor))
+		if r.D.ServerChecks {
+			// an SSHTarget that becomes Ready (or not) changes the checks in the guide
+			b = b.Watches(&v1.SSHTarget{}, handler.EnqueueRequestsFromMapFunc(r.agentsOfSSHTarget))
+		}
 	}
 	return b.Named("agent").Complete(r)
 }
@@ -446,6 +456,19 @@ func (r *AgentReconciler) agentsOfExecutor(ctx context.Context, o client.Object)
 		}
 	}
 	return out
+}
+
+// agentsOfSSHTarget: the Agents on the repository of the target's Executor.
+func (r *AgentReconciler) agentsOfSSHTarget(ctx context.Context, o client.Object) []ctrlreconcile.Request {
+	t, ok := o.(*v1.SSHTarget)
+	if !ok {
+		return nil
+	}
+	var e v1.Executor
+	if err := r.Get(ctx, types.NamespacedName{Namespace: t.Namespace, Name: t.Spec.Executor}, &e); err != nil {
+		return nil
+	}
+	return r.agentsOfExecutor(ctx, &e)
 }
 
 // secretsBound returns why the Agent's Secret references are not allowed, or "". An agent may use only its own

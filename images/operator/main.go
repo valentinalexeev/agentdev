@@ -94,8 +94,9 @@ func main() {
 		CostLabels:         parseCostLabels(os.Getenv("COST_LABELS")),
 		StorageClass:       os.Getenv("AGENT_STORAGE_CLASS"), // #173; empty: cluster default
 		StateStorage:       env("AGENT_STATE_STORAGE", "10Gi"),
-		AgentEgressHosts:   os.Getenv("AGENT_EGRESS_HOSTS"), // harness guide text (#206)
-		RegistryProxy:      os.Getenv("REGISTRY_PROXY"),     // harness guide text (#206, #203)
+		AgentEgressHosts:   os.Getenv("AGENT_EGRESS_HOSTS"),       // harness guide text (#206)
+		RegistryProxy:      os.Getenv("REGISTRY_PROXY"),           // harness guide text (#206, #203)
+		ServerChecks:       os.Getenv("OBS_MCP_PROBES") == "true", // harness guide lists server checks (#206, #205)
 		ExecNS:             execNS,
 		// #251 part 3: empty or invalid gives the default (render.go)
 		AgentEphemeralRequest: os.Getenv("AGENT_EPHEMERAL_REQUEST"),
