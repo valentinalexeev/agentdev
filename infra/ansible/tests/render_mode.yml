@@ -340,7 +340,7 @@
              | map(attribute='spec.egress') | flatten | map(attribute='matches') | flatten | map(attribute='name', default='') | list }}
         ar_sa: "{{ docs.rc_ar | selectattr('kind', 'equalto', 'ServiceAccount') | selectattr('metadata.name', 'equalto', 'registry-cache') | list }}"
         ext_es: "{{ docs.rc_ext | selectattr('kind', 'equalto', 'ExternalSecret') | selectattr('metadata.name', 'equalto', 'registry-cache-pypi') | list }}"
-        secrets_md: "{{ lookup('ansible.builtin.file', out ~ '/rc_cluster/SECRETS.md') }}"
+        rc_secrets_md: "{{ lookup('ansible.builtin.file', out ~ '/rc_cluster/SECRETS.md') }}"
       ansible.builtin.assert:
         that:
           - docs.rc_cluster | selectattr('kind', 'equalto', 'Secret') | list | length == 0
@@ -361,7 +361,7 @@
           - cl_egress_names | length > 0
           - cl_egress_names | select('in', upstreams) | list | length == 0
           # playbook mode: the devpi password Secret is listed, not rendered
-          - secrets_md is search('coding-agents \\| registry-cache-pypi')
+          - rc_secrets_md is search('coding-agents \\| registry-cache-pypi')
           # artifact_registry: the gateway only, Workload Identity, any public 443 without the FQDN policy (none)
           - docs.rc_ar | selectattr('kind', 'equalto', 'Deployment') | map(attribute='metadata.name') | select('match', '^registry-cache')
             | list == ['registry-cache']
