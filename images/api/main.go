@@ -127,6 +127,8 @@ func main() {
 	wr.runlog = jes
 	imux.Handle("POST /internal/run-events/{agent}", (&runLog{store: jes, agents: agents, pods: agents}).ingest())
 	go pruneJobEvents(ctx, jes)
+	// agent merges (#608, merges.go): the sidecar reports a gated merge; the caller must be a running pod of that agent
+	imux.Handle("POST /internal/merges/{agent}", mergeIngest(agents, agents))
 	isrv := &http.Server{Addr: env("INTERNAL_ADDR", ":8081"), Handler: imux, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	go func() { log.Fatal(isrv.ListenAndServe()) }()
