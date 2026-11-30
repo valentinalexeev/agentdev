@@ -5,7 +5,9 @@
     allow-list; unset or empty: the default only. agents[].toolchain (#499): {presets: {go, rust}, custom (#598), path, refresh}, the
     Agent's spec.toolchain; unset: no toolchain. agents[].model, agents[].effort (#564), else the instance's
     claude_model and claude_effort: the Agent's spec.model and spec.effort; unset or empty: no field, the CLI's own
-    default. agents[].retries (#593, #616): {infrastructure}, agents[].diagnostics (#588, #616): {resources,
+    default. agents[].egress_hosts (#599): [host, ...] in Squid dstdomain form, the Agent's spec.egressHosts: hosts
+    only this agent may reach, on top of egress_hosts; unset or empty: no field, the instance-wide list only.
+    agents[].retries (#593, #616): {infrastructure}, agents[].diagnostics (#588, #616): {resources,
     intervalSeconds}, each merged over the instance's agent_retries and agent_diagnostics (the agent's keys win): the
     Agent's spec.retries and spec.diagnostics; unset or empty: no field, the pod template stays as before. -#}
 {%- set out = [] -%}
@@ -29,6 +31,9 @@
 {%-   endif -%}
 {%-   if a.toolchain | default({}) -%}
 {%-     set _ = spec.update({'toolchain': a.toolchain}) -%}
+{%-   endif -%}
+{%-   if a.egress_hosts | default([]) -%}
+{%-     set _ = spec.update({'egressHosts': a.egress_hosts | list}) -%}
 {%-   endif -%}
 {%-   set retries = (agent_retries | default({}, true)) | combine(a.retries | default({}, true)) -%}
 {%-   if retries -%}
