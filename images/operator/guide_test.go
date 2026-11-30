@@ -234,10 +234,11 @@ func TestGuideRegistryCacheAndProbes(t *testing.T) {
 		Args: []v1.ExecutorProbeArg{{Name: "service", Pattern: "[a-z]+"}}}, {Name: "uptime", Command: []string{"uptime"}},
 		{Name: "disk", Command: []string{"df"}, Sensitive: true}}
 	r, c := setup(t, agent("gina", nil),
-		guideExec("srv", "prod", "owner/repo", "", func(e *v1.Executor) { e.Spec.SSH = true; e.Spec.Probes = probes }),
+		guideExec("srv", "prod", "owner/repo", "", func(e *v1.Executor) { sshValid(e, probes) }),
 		guideExec("nossh", "dev", "owner/repo", "d", func(e *v1.Executor) { e.Spec.Probes = probes }),
-		guideExec("else", "else", "someone/else", "x", func(e *v1.Executor) { e.Spec.SSH = true; e.Spec.Probes = probes }))
-	r.D.ExecNS, r.D.RegistryProxy = execNS, "cluster"
+		guideExec("else", "else", "someone/else", "x", func(e *v1.Executor) { sshValid(e, probes) }),
+		guideTarget("web1", "srv", "Ready"), guideTarget("web2", "nossh", "Ready"), guideTarget("web3", "else", "Ready"))
+	r.D.ExecNS, r.D.RegistryProxy, r.D.ServerChecks = execNS, "cluster", true
 	reconcile(t, r, "gina")
 	g, _ := guideOf(t, c, "gina")
 	for _, want := range []string{"agentdev registry cache", "server_checks", "server_check",
@@ -266,11 +267,63 @@ func TestGuideRegistryCacheAndProbes(t *testing.T) {
 		many[i] = v1.ExecutorProbe{Name: "check-" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Command: []string{"true"}}
 	}
 	r3, c3 := setup(t, agent("gina", nil),
-		guideExec("srv", "prod", "owner/repo", "", func(e *v1.Executor) { e.Spec.SSH = true; e.Spec.Probes = many }))
-	r3.D.ExecNS = execNS
+		guideExec("srv", "prod", "owner/repo", "", func(e *v1.Executor) { sshValid(e, many) }),
+		guideTarget("web1", "srv", "Ready"))
+	r3.D.ExecNS, r3.D.ServerChecks = execNS, true
 	reconcile(t, r3, "gina")
 	g3, _ := guideOf(t, c3, "gina")
 	if n := strings.Count(g3, " (executor srv)."); n != guideMaxChecks {
 		t.Errorf("%d check lines, want the cap %d:\n%s", n, guideMaxChecks, g3)
+	}
+}
+
+// sshValid makes e a valid SSH executor (validExecutor == ""), as the probe catalogue requires
+func sshValid(e *v1.Executor, probes []v1.ExecutorProbe) {
+	e.Spec.SSH, e.Spec.Probes, e.Spec.Image, e.Spec.ForgeSecret = true, probes, digest, "exec-"+e.Name+"-forge"
+	e.Spec.Plan.Command, e.Spec.Apply.Command = []string{"plan"}, []string{"apply"}
+	e.Spec.PRPlan = &v1.ExecutorCommand{Command: []string{"plan"}}
+}
+
+func guideTarget(name, executor, phase string) *v1.SSHTarget {
+	return &v1.SSHTarget{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: execNS},
+		Spec: v1.SSHTargetSpec{Executor: executor, Host: name + ".example.org"}, Status: v1.SSHTargetStatus{Phase: phase}}
+}
+
+// #206 review: the guide lists the checks of an executor only when obs-mcp offers the tools (OBS_MCP_PROBES) and the
+// probe catalogue lists the executor too (probeListed: a Ready target, a valid unpaused SSH executor)
+func TestGuideChecksFollowTheCatalogue(t *testing.T) {
+	probes := []v1.ExecutorProbe{{Name: "uptime", Command: []string{"uptime"}}}
+	ssh := func(e *v1.Executor) { sshValid(e, probes) }
+	for _, tc := range []struct {
+		name   string
+		on     bool
+		phase  string
+		mut    func(*v1.Executor)
+		listed bool
+	}{
+		{"listed", true, "Ready", ssh, true},
+		{"obs-mcp off", false, "Ready", ssh, false},
+		{"target not Ready", true, "Pending", ssh, false},
+		{"invalid executor", true, "Ready", func(e *v1.Executor) { ssh(e); e.Spec.ForgeSecret = "other" }, false},
+		{"paused executor", true, "Ready", func(e *v1.Executor) { ssh(e); e.Spec.Paused = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := guideExec("srv", "prod", "owner/repo", "", tc.mut)
+			tg := guideTarget("web1", "srv", tc.phase)
+			r, c := setup(t, agent("gina", nil), e, tg)
+			r.D.ExecNS, r.D.ServerChecks = execNS, tc.on
+			reconcile(t, r, "gina")
+			g, _ := guideOf(t, c, "gina")
+			if got := strings.Contains(g, "uptime (executor srv)"); got != tc.listed {
+				t.Errorf("check listed %v, want %v:\n%s", got, tc.listed, g)
+			}
+			if strings.Contains(g, "server_check") != tc.listed {
+				t.Errorf("server_check tools named %v, want %v", !tc.listed, tc.listed)
+			}
+			// the guide agrees with the catalogue's own filter
+			if probeListed(tg, e) != (tc.listed || !tc.on) {
+				t.Errorf("probeListed disagrees with the guide")
+			}
+		})
 	}
 }

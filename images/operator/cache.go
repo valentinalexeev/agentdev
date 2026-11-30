@@ -30,6 +30,7 @@ func cacheOptions(ns, execNS string) cache.Options {
 	o.ByObject = map[client.Object]cache.ByObject{
 		&v1.Executor{}:                  {Namespaces: only()},
 		&v1.ExecutorRun{}:               {Namespaces: only()},
+		&v1.SSHTarget{}:                 {Namespaces: only()},
 		&batchv1.Job{}:                  {Namespaces: only()},
 		&corev1.PersistentVolumeClaim{}: {Namespaces: only()},
 		&corev1.Pod{}:                   {Namespaces: map[string]cache.Config{ns: {}, execNS: exec}},

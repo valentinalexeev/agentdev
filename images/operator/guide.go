@@ -68,7 +68,9 @@ var (
 )
 
 // guideText renders the guide of agent a from trusted operator inputs only.
-func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
+// targets are the SSHTargets of EXEC_NS; the guide lists the checks of an executor only with a target that the probe
+// catalogue lists too.
+func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor, targets []v1.SSHTarget) string {
 	name := a.Name
 	if !guideWordRe.MatchString(name) {
 		name = "(unnamed)"
@@ -152,10 +154,12 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 		b.WriteString("- No executor acts on this repository: infrastructure changes are not applied automatically.\n")
 	}
 
-	// probe catalogue (#205): the read-only checks of the executors of this repository, through obs-mcp
+	// probe catalogue (#205): the read-only checks of the executors of this repository, through obs-mcp. Listed only
+	// when obs-mcp offers the tools (ServerChecks) and the executor has a target that the catalogue lists (probeListed)
 	var checks []string
 	for _, e := range execs {
-		if e.Spec.Repo != a.Spec.Repo || e.Spec.Paused || !e.Spec.SSH || !guideWordRe.MatchString(e.Name) {
+		if !r.D.ServerChecks || e.Spec.Repo != a.Spec.Repo || !guideWordRe.MatchString(e.Name) ||
+			!slices.ContainsFunc(targets, func(t v1.SSHTarget) bool { return probeListed(&t, &e) }) {
 			continue
 		}
 		for _, pr := range e.Spec.Probes {
@@ -187,6 +191,18 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 		}
 	}
 	return out
+}
+
+// sshTargets lists the SSHTargets of EXEC_NS for the guide's checks; none when the checks are off.
+func (r *AgentReconciler) sshTargets(ctx context.Context) ([]v1.SSHTarget, error) {
+	if r.D.ExecNS == "" || !r.D.ServerChecks {
+		return nil, nil
+	}
+	var l v1.SSHTargetList
+	if err := r.List(ctx, &l, client.InNamespace(r.D.ExecNS)); err != nil {
+		return nil, err
+	}
+	return l.Items, nil
 }
 
 // executorsFor lists the Executors whose repository is a's (EXEC_NS); none when executors are off.

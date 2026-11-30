@@ -206,6 +206,7 @@ spec:
         - {name: EGRESS_PROXY, value: "${EGRESS_PROXY}"}   # agents' HTTPS_PROXY (#65); empty = none
         - {name: AGENT_EGRESS_HOSTS, value: "${AGENT_EGRESS_HOSTS}"}   # #206: listed in the harness guide; the proxy enforces its own list
         - {name: REGISTRY_PROXY, value: "${REGISTRY_PROXY}"}   # #206/#203: off, cluster, artifact_registry; named in the harness guide
+        - {name: OBS_MCP_PROBES, value: "${OBS_MCP_PROBES}"}   # #206: true when obs-mcp has PROBE_URL; the guide lists server checks only then
         # custom toolchains of the deployment (#598): JSON, escaped for this double-quoted string; their download hosts
         # must be in SETUP_EGRESS_HOSTS, the same list as the egress-setup-proxy ACL (manifests/egress.yaml.tmpl)
         - {name: TOOLCHAINS, value: "${TOOLCHAINS}"}

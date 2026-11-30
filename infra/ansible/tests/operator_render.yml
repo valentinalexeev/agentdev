@@ -44,6 +44,10 @@
           - t_op | selectattr('kind', 'equalto', 'Deployment') | list | length == 1
           - t_render.results | length == 3
           - "'agentdev.dev_sshtargets.yaml' in operator_crds"  # #204
+          # #206: the role passes the harness guide inputs to the operator (values: render_mode.yml, render path)
+          - >-
+            (t_op | selectattr('kind', 'equalto', 'Deployment') | first).spec.template.spec.containers[0].env
+            | map(attribute='name') | intersect(['REGISTRY_PROXY', 'OBS_MCP_PROBES']) | length == 2
         quiet: true
 
     # #381 acceptance 3 / review of #445, with #383 and #452: in the agents namespace the operator reads only
