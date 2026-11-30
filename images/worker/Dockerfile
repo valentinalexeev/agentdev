@@ -1,8 +1,9 @@
 # Coding-agent worker: Claude Code CLI + a polling loop over a forge (Gitea for the MVP).
 FROM node:24-bookworm-slim
 
+# xz-utils: custom toolchains (#598) unpack .tar.xz archives (for example shellcheck) in the init container toolchain
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git ripgrep curl jq procps python3 tmux \
+ && apt-get install -y --no-install-recommends ca-certificates git ripgrep curl jq procps python3 tmux xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
 ARG CLAUDE_CODE_VERSION=2.1.312
@@ -11,7 +12,11 @@ RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
 
 COPY agent-loop.sh /usr/local/bin/agent-loop
 COPY agent-chat-session.sh /usr/local/bin/agent-chat-session
-RUN chmod +x /usr/local/bin/agent-loop /usr/local/bin/agent-chat-session \
+COPY chat-session-server.js /usr/local/bin/chat-session-server
+COPY permission-host.js /usr/local/bin/permission-host
+COPY agentdev-forge.sh /usr/local/bin/agentdev-forge
+COPY toolchain-install.sh /usr/local/bin/toolchain-install
+RUN chmod +x /usr/local/bin/agent-loop /usr/local/bin/agent-chat-session /usr/local/bin/chat-session-server /usr/local/bin/permission-host /usr/local/bin/agentdev-forge /usr/local/bin/toolchain-install \
  && mkdir -p /state /home/node/.claude && chown -R 1000:1000 /state /home/node/.claude
 
 # The node image already has UID 1000 ("node"). /state and ~/.claude are PVC-backed.

@@ -4,14 +4,16 @@
 #    curl, ssh or reading /proc, in an e2e pass; the guide in the pod matches the agent's configuration (tools, MCP
 #    servers, executors, probes) and the agent cannot edit it."
 #
-# Needs: the registry cache (#203, REGISTRY_PROXY=cluster ./run.sh 06), obs-mcp with server checks (OBS_MCP=true
-# ./run.sh 08), the operator (./run.sh 12) and an enrolled test server with the probe catalogue: this script runs
+# Needs a kind cluster from infra/ansible/kind.yml with:
+#   -e registry_proxy=cluster --tags registry-cache,operator,agents   (the registry cache, #203; the guide names it)
+#   -e '{"obs_mcp": {"enabled": true}}' --tags mcp                    (obs-mcp with server checks, #205)
+# and an enrolled test server with the probe catalogue: this script runs
 #   scripts/e2e-ssh.sh probes
 # first (SSHTarget "e2e", Executor "e2e" on owner/playground, probes service-status and uptime), unless SKIP_SSH=1.
-# The agent needs a real model: a Claude credential in ./secrets (as ./run.sh 06). There is no stub for this test,
+# The agent needs a real model: a Claude credential in .secrets (as the tag agents). There is no stub for this test,
 # because the check is what the model does with the guide.
 #
-#   REGISTRY_PROXY=cluster OBS_MCP=true scripts/e2e-guide.sh [agent]   (default agent: the first of AGENTS)
+#   scripts/e2e-guide.sh [agent]   (default agent: the first of AGENTS)
 #
 # Every check prints PASS or FAIL; the exit code is the number of failures.
 set -uo pipefail
@@ -28,8 +30,7 @@ POD="agent-${AGENT}-0"
 REPO_E2E="${FORGE_ADMIN_USER}/playground"
 TIMEOUT="${GUIDE_E2E_TIMEOUT:-1200}"
 
-[[ "${REGISTRY_PROXY:-off}" != off ]] || die "set REGISTRY_PROXY=cluster (the registry cache, #203)"
-[[ "${OBS_MCP:-false}" == true ]] || die "set OBS_MCP=true (server_check through obs-mcp, #205)"
+k -n "${PLATFORM_NS}" get deploy obs-mcp >/dev/null 2>&1 || die "obs-mcp is not deployed (kind.yml --tags mcp with obs_mcp.enabled, #205)"
 
 if [[ "${SKIP_SSH:-0}" != 1 ]]; then
   log "Enrolled server and probe catalogue (scripts/e2e-ssh.sh probes)"

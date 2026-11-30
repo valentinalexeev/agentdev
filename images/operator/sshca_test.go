@@ -41,7 +41,7 @@ func newTestCA(t *testing.T, url string, root []byte) (*SSHCA, *ecdsa.PrivateKey
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	enc := func(b *big.Int) string { return base64.RawURLEncoding.EncodeToString(b.FillBytes(make([]byte, 32))) }
 	j, _ := json.Marshal(jwk{Kty: "EC", Crv: "P-256", Kid: "test-kid", X: enc(k.X), Y: enc(k.Y), D: enc(k.D)})
-	ca, err := newSSHCA(url, "step-ca.agentdev-executors.svc", j, root)
+	ca, err := newSSHCA(url, "step-ca.agentdev-ssh-ca.svc", j, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,5 +233,9 @@ func TestNewSSHCARefusesBadKeys(t *testing.T) {
 		if _, err := newSSHCA("https://x", "x", []byte(j), root); err == nil {
 			t.Errorf("accepted %s", j)
 		}
+	}
+	_, err := newSSHCA("https://x", "x", []byte(`{"kty":"EC","crv":"P-256","kid":"k","x":"AA","y":"AA","d":"!!"}`), root)
+	if err == nil || !strings.Contains(err.Error(), "field d is not base64url") {
+		t.Errorf("bad base64 in d: got %v", err)
 	}
 }
