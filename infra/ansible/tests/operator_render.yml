@@ -110,3 +110,40 @@
         quiet: true
       vars:
         t_expr: !unsafe "(operator_toolchains | to_json | replace('$', '\\\\u0024') | to_json)[1:-1]"
+
+    # #206: REGISTRY_PROXY and OBS_MCP_PROBES reach the operator Deployment env (harness guide), from the same
+    # expressions in the role (kind) and in tasks/render_objects.yml (deploy.yml, render.yml)
+    - name: Render the harness guide settings
+      ansible.builtin.set_fact:
+        t_guide_env: >-
+          {{ t_guide_env | default([]) + [(lookup('ansible.builtin.template', '../templates/render.j2',
+             template_vars={'src': repo_root ~ '/manifests/operator.yaml.tmpl',
+             'values': t_values | combine({'REGISTRY_PROXY': item.rp, 'OBS_MCP_PROBES': t_probes}), 'replace': []})
+             | from_yaml_all | selectattr('kind', 'equalto', 'Deployment') | first).spec.template.spec.containers[0].env
+             | selectattr('value', 'defined') | items2dict(key_name='name', value_name='value')] }}
+      loop:
+        - {rp: cluster, obs: {enabled: true}}
+        - {rp: "off", obs: {enabled: true, server_checks: false}}
+        - {rp: artifact_registry, obs: {enabled: false}}
+      vars:
+        obs_mcp: "{{ item.obs }}"
+        # the role's expression (roles/operator/tasks/main.yml); the assert below checks both playbook paths have it
+        t_probes: "{{ (obs_mcp.enabled | default(false) | bool and obs_mcp.server_checks | default(true) | bool) | string | lower }}"
+        t_values: "{{ dict(lookup('ansible.builtin.file', '../roles/operator/tasks/main.yml')
+                      | regex_findall('(?m)^        ([A-Z_]+):') | zip_longest([], fillvalue='v')) }}"
+
+    - name: The harness guide settings survive the render
+      ansible.builtin.assert:
+        that:
+          - t_guide_env[0].REGISTRY_PROXY == 'cluster' and t_guide_env[0].OBS_MCP_PROBES == 'true'
+          - t_guide_env[1].REGISTRY_PROXY == 'off' and t_guide_env[1].OBS_MCP_PROBES == 'false'
+          - t_guide_env[2].REGISTRY_PROXY == 'artifact_registry' and t_guide_env[2].OBS_MCP_PROBES == 'false'
+          - lookup('ansible.builtin.file', '../roles/operator/tasks/main.yml') is search(t_expr | regex_escape)
+          - lookup('ansible.builtin.file', '../tasks/render_objects.yml') is search(t_expr | regex_escape)
+          - lookup('ansible.builtin.file', '../roles/operator/tasks/main.yml') is search(t_rp_role | regex_escape)
+          - lookup('ansible.builtin.file', '../tasks/render_objects.yml') is search(t_rp_render | regex_escape)
+        quiet: true
+      vars:
+        t_rp_role: !unsafe "REGISTRY_PROXY: \"{{ registry_proxy | default('off') }}\""
+        t_rp_render: !unsafe 'REGISTRY_PROXY: "{{ registry_proxy }}"'
+        t_expr: !unsafe "OBS_MCP_PROBES: \"{{ (obs_mcp.enabled | default(false) | bool and obs_mcp.server_checks | default(true) | bool) | string | lower }}\""
