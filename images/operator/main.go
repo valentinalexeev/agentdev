@@ -95,6 +95,7 @@ func main() {
 		StorageClass:       os.Getenv("AGENT_STORAGE_CLASS"), // #173; empty: cluster default
 		StateStorage:       env("AGENT_STATE_STORAGE", "10Gi"),
 		AgentEgressHosts:   os.Getenv("AGENT_EGRESS_HOSTS"), // harness guide text (#206)
+		RegistryProxy:      os.Getenv("REGISTRY_PROXY"),     // harness guide text (#206, #203)
 		ExecNS:             execNS,
 		// #251 part 3: empty or invalid gives the default (render.go)
 		AgentEphemeralRequest: os.Getenv("AGENT_EPHEMERAL_REQUEST"),

@@ -508,17 +508,54 @@ only when the agents have no job.
 The operator writes a harness guide for each agent (#206). The guide tells the agent what agentdev gives it and what
 it does not give it. The loop adds the guide to the system prompt of each Claude run.
 
-1. Run this command:
-   `kubectl -n coding-agents get configmap agentdev-guides -o jsonpath='{.data.<name>}'`
-   The output shows the guide of the agent `<name>`.
-2. To change the list of hosts in the guide, change the egress allow-list. Refer to *Egress allow-list*.
-   Then deploy the operator again: on `kind`, run the playbook with the tag `operator`. On GKE, run the Ansible playbook.
-   The operator writes the guides again when it starts.
+The guide shows these items:
+
+- The repository, the forge and the reviewer of the agent.
+- The approvals and the credential proxy.
+- The hosts of the egress allow-list.
+- The registry cache, when `registry_proxy` is `cluster` or `artifact_registry` (#203). Refer to *Registry cache*.
+  The guide tells the agent to use the package managers and not to change their settings.
+- The executors of the repository of the agent.
+- The server checks of these executors (#205), at most 20 lines. The guide tells the agent to use the MCP tools
+  `server_checks` and `server_check` of obs-mcp. It tells the agent not to use `ssh`, `curl` or `/proc`.
 
 The fixed part of the guide is in the operator image. You cannot edit it.
 
-All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the default settings is approximately
-2 KB, and its maximum size is 6000 bytes. Thus one instance can have approximately 170 agents at the maximum size.
+1. Run this command:
+   `kubectl -n coding-agents get configmap agentdev-guides -o jsonpath='{.data.<name>}'`
+   The output shows the guide of the agent `<name>`.
+
+### Change the harness guide of an agent
+
+Do this task when the guide must show a different list of hosts, a registry cache or other server checks.
+
+1. Change the setting that the guide shows:
+   - For the hosts, change the egress allow-list. Refer to *Egress allow-list*.
+   - For the registry cache, set `registry_proxy`. Refer to *Configure the registry cache*.
+   - For the server checks, change `probes` of the executor. Refer to *Add a server check*.
+2. Deploy the operator again:
+   - On `kind`, run `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml --tags operator`.
+   - On GKE, run the Ansible playbook `deploy.yml`.
+3. Do step 1 of *See the harness guide of an agent*.
+   The guide shows the new settings. The operator writes the guides again when it starts.
+
+### Test the harness guide on kind
+
+Do this task to make sure that an agent uses the registry cache and the server checks.
+
+WARNING: The test runs a real Claude task. It uses a Claude credential and costs money.
+
+1. Deploy `kind` with the registry cache:
+   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e registry_proxy=cluster --tags registry-cache,operator,agents`
+2. Deploy obs-mcp with the server checks:
+   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e '{"obs_mcp": {"enabled": true}}' --tags mcp`
+3. Run `scripts/e2e-guide.sh`.
+   The script enrols a test server, gives an issue to the first agent and checks the result.
+   Each check shows `PASS` or `FAIL`. The exit code is the number of failures.
+
+NOTE: All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the default settings is
+approximately 2 KB. The maximum size of a guide is 6000 bytes. Thus one instance can have approximately 170 agents
+at the maximum size.
 
 ### Reference: the agent pod
 
