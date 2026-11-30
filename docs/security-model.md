@@ -85,6 +85,7 @@ AGENTDEV_SECURITY_EVENT {"source":"forge|loop","rule":"...","severity":"low|medi
 | forge | `api-not-allowed` | medium | REST call outside the allow-list (merge, edit, hooks, ...) |
 | forge | `api-non-loopback` | high | a caller from outside the pod reached the localhost API |
 | forge | `chat-label-not-asked` | high for `agent:*`, else medium | a console chat pod sent a label write that no person allowed in the console (#571, ADR 0011) |
+| forge | `chat-not-allowed` | medium | a console chat pod tried a write that a chat never makes: label removal, comment edit, ready for review (#236) or the gated merge (#578) |
 | forge | `webhook-bad-token` | medium | wake call with a wrong token |
 | loop | `git-worktree-redirected` | high | a worktree `.git` or `commondir` pointed elsewhere (re-pinned) |
 | loop | `git-worktree-forged` | high | symlinked or duplicate worktree admin dir (refused) |
@@ -168,7 +169,11 @@ Status: **implemented** in #65, pending an e2e pass on GKE. As built:
   flood of them gives a `medium` rate-limited event, not `high`; this holds until approvals (phase 4) let a person
   allow the host. A line from an unknown IP is logged by the operator and dropped.
 - The proxy is one replica (new pod first on a change); a change of the list breaks agent egress for a few seconds.
-- Not yet: a caching registry proxy (the proxy passes registry traffic through, it does not cache), per-project
+- Registry cache (#203, optional, `registry_proxy`): npm, PyPI and Go through the in-cluster gateway
+  `registry-cache` (Artifact Registry remote repositories on GKE, Verdaccio, devpi and Athens on kind). With it on, the
+  public registry hosts leave the agents' list; the gateway is read-only (GET and HEAD) and holds the only Google token
+  (Workload Identity, reader on the three repositories). Private registries per project: #248 (R130).
+- Not yet: per-project
   extra hosts in the project spec (one instance-wide list for now), and an approval request for a refused host
   (phase 4).
 
