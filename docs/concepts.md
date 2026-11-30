@@ -165,7 +165,8 @@ Agents push branches and open PRs; they never merge and never push to the defaul
 requires an approval by the owner, and a new push dismisses an earlier approval. Merging is a human decision.
 
 Opt-in exception (#578): with `spec.merge.mode: gated` an agent may merge its **own** PR once an owner listed in
-`spec.merge.approvers` approved the exact head commit and every check passed. The forge sidecar checks this from the
+`spec.merge.approvers` approved the exact head commit, an independent reviewer of `spec.merge.reviewers` wrote
+`Reviewer: OK at <sha>` for that commit (#608), and every check passed (at least one with success). The forge sidecar checks this from the
 forge, not from the agent. Approving stays the human decision; only the click is automated. Off by default, GitHub
 only. See [admin](admin.md#gated-merge-of-the-agents-own-prs).
 

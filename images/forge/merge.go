@@ -27,14 +27,17 @@ import (
 //     permission write, maintain or admin) approved the exact head commit: their latest deciding review is APPROVED
 //     with commit_id equal to the head. A dismissed approval, an approval of another commit or an approval by anyone
 //     else never counts. No reviewer's latest review requests changes;
-//  3. every check run and commit status on the head commit passed, and the forge says the PR is mergeable now
-//     (mergeable_state clean or has_hooks: required checks, required reviews and "up to date" as the branch rules say);
+//  2b. an independent reviewer (a login of MERGE_REVIEWERS, the Agent's spec.merge.reviewers; never this agent) wrote
+//     the line "Reviewer: OK at <sha>" for the exact head commit in a PR comment, and that reviewer's latest line for
+//     the head is not "Reviewer: changes needed at <sha>" (#608, owner decision). An edited comment never counts;
+//  3. every check run and commit status on the head commit passed, at least one of them with success (#608), and
+//     the forge says the PR is mergeable now (mergeable_state clean or has_hooks: required checks, required reviews and "up to date" as the branch rules say);
 //  4. no approval request of this agent on the PR is open (#67);
 //  5. a change to a protected path (PROTECTED_PATHS) has an approval of a person for this merge of this head commit,
 //     asked through the same approval requests as a protected push (source push, tool merge).
 //
 // The merge call pins the head (sha): GitHub refuses it when the head moved after the checks. Each merge is an audit
-// entry (a stdout AGENTDEV_AUDIT line; see auditMerge). A refusal by the policy is a
+// entry (a stdout AGENTDEV_AUDIT line and an API audit row; see auditMerge). A refusal by the policy is a
 // security event and HTTP 403; a PR that is not ready yet (checks pending, approval request pending, mergeability
 // not computed) is HTTP 409 without an event, so the loop can ask again later.
 //
@@ -45,37 +48,62 @@ import (
 // agent nor the Agent object can pick squash or rebase.
 const mergeMethod = "merge"
 
-// mergeConfig reads MERGE_MODE (off | gated) and MERGE_APPROVERS (comma-separated owner logins; required with gated,
-// else the sidecar does not start). A MERGE_METHOD other than merge is refused at start (merge commits only).
-func mergeConfig(get func(string, string) string) (mode string, approvers []string, err error) {
+// mergeConfig reads MERGE_MODE (off | gated), MERGE_APPROVERS (comma-separated owner logins) and MERGE_REVIEWERS
+// (comma-separated logins of the independent reviewers, #608; a GitHub App login ends in [bot]). Both lists are
+// required with gated, else the sidecar does not start. A MERGE_METHOD other than merge is refused at start (merge
+// commits only).
+func mergeConfig(get func(string, string) string) (mode string, approvers, reviewers []string, err error) {
 	mode = get("MERGE_MODE", "off")
 	if mode != "off" && mode != "gated" {
-		return "", nil, fmt.Errorf("MERGE_MODE %q: off or gated", mode)
+		return "", nil, nil, fmt.Errorf("MERGE_MODE %q: off or gated", mode)
 	}
 	if mm := get("MERGE_METHOD", mergeMethod); mm != mergeMethod {
-		return "", nil, fmt.Errorf("MERGE_METHOD %q: only merge (merge commits) is allowed", mm)
+		return "", nil, nil, fmt.Errorf("MERGE_METHOD %q: only merge (merge commits) is allowed", mm)
 	}
 	if mode == "off" {
-		return mode, nil, nil
+		return mode, nil, nil, nil
 	}
-	for _, l := range strings.Split(get("MERGE_APPROVERS", ""), ",") {
+	if approvers, err = loginList(get, "MERGE_APPROVERS", ghLoginRe); err != nil {
+		return "", nil, nil, err
+	}
+	if len(approvers) == 0 {
+		return "", nil, nil, errors.New("MERGE_MODE=gated needs MERGE_APPROVERS (the owner logins)")
+	}
+	if reviewers, err = loginList(get, "MERGE_REVIEWERS", reviewerLoginRe); err != nil {
+		return "", nil, nil, err
+	}
+	if len(reviewers) == 0 {
+		return "", nil, nil, errors.New("MERGE_MODE=gated needs MERGE_REVIEWERS (the independent reviewer logins)")
+	}
+	return mode, approvers, reviewers, nil
+}
+
+// reviewerLoginRe: a GitHub login, or the bot login of a GitHub App (an independent reviewer agent).
+var reviewerLoginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$`)
+
+// loginList reads the comma-separated logins of the variable name.
+func loginList(get func(string, string) string, name string, re *regexp.Regexp) ([]string, error) {
+	var out []string
+	for _, l := range strings.Split(get(name, ""), ",") {
 		if l = strings.TrimSpace(l); l == "" {
 			continue
 		}
-		if !ghLoginRe.MatchString(l) {
-			return "", nil, fmt.Errorf("MERGE_APPROVERS: %q is not a login", l)
+		if !re.MatchString(l) {
+			return nil, fmt.Errorf("%s: %q is not a login", name, l)
 		}
-		approvers = append(approvers, l)
+		out = append(out, l)
 	}
-	if len(approvers) == 0 {
-		return "", nil, errors.New("MERGE_MODE=gated needs MERGE_APPROVERS (the owner logins)")
-	}
-	return mode, approvers, nil
+	return out, nil
 }
 
 // isMergeApprover: login is one of MERGE_APPROVERS (case-insensitive, as GitHub logins are).
-func (s *server) isMergeApprover(login string) bool {
-	for _, a := range s.c.MergeApprovers {
+func (s *server) isMergeApprover(login string) bool { return loginIn(s.c.MergeApprovers, login) }
+
+// isMergeReviewer: login is one of MERGE_REVIEWERS (case-insensitive).
+func (s *server) isMergeReviewer(login string) bool { return loginIn(s.c.MergeReviewers, login) }
+
+func loginIn(list []string, login string) bool {
+	for _, a := range list {
 		if strings.EqualFold(a, login) {
 			return true
 		}
@@ -140,6 +168,7 @@ type mergeResult struct {
 	Base     string   `json:"base"`
 	Method   string   `json:"method"`
 	Approver string   `json:"approver"`
+	Reviewer string   `json:"reviewer,omitempty"`
 	Checks   []string `json:"checks"`
 	Merged   string   `json:"mergeCommit,omitempty"`
 }
@@ -174,7 +203,7 @@ func (s *server) merge(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	s.logf("merged PR #%s at %s (approved by %s)", pr, res.SHA[:12], res.Approver)
+	s.logf("merged PR #%s at %s (approved by %s, reviewed by %s)", pr, res.SHA[:12], res.Approver, res.Reviewer)
 	s.auditMerge(ctx, res)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
@@ -233,6 +262,11 @@ func (s *server) mergePR(ctx context.Context, job, pr string) (*mergeResult, err
 		return nil, err
 	}
 	res.Approver = approver
+
+	// 2b. an independent reviewer passed this exact head
+	if res.Reviewer, err = s.mergeReviewer(ctx, repo, pr, p.User.Login, p.Head.SHA); err != nil {
+		return nil, err
+	}
 
 	// 4. no open approval request of the agent on this PR (the merge's own protected-path request aside)
 	if s.appr != nil && s.appr.openOn("pr-"+pr) {
@@ -355,6 +389,72 @@ func (s *server) mergeApprover(ctx context.Context, prPath, sha string) (string,
 	return "", refuseMerge("medium", "merge refused: no approval of head %s by an owner with write access", sha[:12])
 }
 
+// reviewerLineRe is the verdict line of an independent review (CLAUDE.md §4): "Reviewer: OK at <sha>" or "Reviewer:
+// changes needed at <sha>", alone on its line; markdown quote, emphasis or code marks around it are allowed.
+var reviewerLineRe = regexp.MustCompile("(?m)^[ \\t>*_`]*Reviewer: (OK|changes needed) at `?([0-9a-f]{40})`?[ \\t*_`.]*\\r?$")
+
+// mergeReviewer returns the login of a MERGE_REVIEWERS reviewer whose latest reviewer line for sha says OK, or waits
+// (condition 2b). It reads the PR's comments from the forge. A line by the agent itself (the PR's author or
+// FORGE_USER), by a login not in MERGE_REVIEWERS, or in an edited comment never counts: on GitHub anyone with write
+// access, the agent's App too, can edit another person's comment. No line, or "changes needed" as some reviewer's
+// latest line for the head, is a wait (HTTP 409, no event): the reviewer may still post a verdict.
+func (s *server) mergeReviewer(ctx context.Context, repo, pr, author, sha string) (string, error) {
+	latest := map[string]string{} // lower-case reviewer login -> verdict of their latest line for sha
+	var order, ignored []string
+	for page := 1; ; page++ {
+		if page > 30 { // fail closed, as for the files
+			return "", refuseMerge("medium", "merge refused: PR #%s has more than 3000 comments", pr)
+		}
+		var cs []struct {
+			User      ghUser `json:"user"`
+			Body      string `json:"body"`
+			CreatedAt string `json:"created_at"`
+			UpdatedAt string `json:"updated_at"`
+		}
+		if err := s.forgeGet(ctx, fmt.Sprintf("/repos/%s/issues/%s/comments?per_page=100&page=%d", repo, pr, page), &cs); err != nil {
+			return "", fmt.Errorf("comments: %v", err)
+		}
+		for _, c := range cs {
+			verdict := ""
+			for _, m := range reviewerLineRe.FindAllStringSubmatch(c.Body, -1) {
+				if m[2] == sha {
+					verdict = m[1]
+				}
+			}
+			if verdict == "" {
+				continue
+			}
+			login := c.User.Login
+			if strings.EqualFold(login, author) || strings.EqualFold(login, s.c.ForgeUser) || !s.isMergeReviewer(login) ||
+				c.UpdatedAt != c.CreatedAt {
+				ignored = append(ignored, clip(login, 50))
+				continue
+			}
+			k := strings.ToLower(login)
+			if _, ok := latest[k]; !ok {
+				order = append(order, k)
+			}
+			latest[k] = verdict
+		}
+		if len(cs) < 100 {
+			break
+		}
+	}
+	for _, k := range order {
+		if latest[k] != "OK" {
+			return "", waitFor("reviewer %s: changes needed at %s", k, sha[:12])
+		}
+	}
+	if len(order) > 0 {
+		return order[0], nil
+	}
+	if len(ignored) > 0 {
+		return "", waitFor("no \"Reviewer: OK at %s\" by a reviewer (MERGE_REVIEWERS) in an unedited comment; the lines by %s do not count",
+			sha[:12], strings.Join(ignored, ", "))
+	}
+	return "", waitFor("no \"Reviewer: OK at %s\" by a reviewer (MERGE_REVIEWERS) yet", sha[:12])
+}
+
 // mergeChecks returns "name: conclusion" of every check run and commit status on sha, or refuses or waits when one
 // did not pass (condition 3). Fail closed: more than 1000 check runs is a refusal.
 func (s *server) mergeChecks(ctx context.Context, repo, sha string) ([]string, error) {
@@ -415,6 +515,18 @@ func (s *server) mergeChecks(ctx context.Context, repo, sha string) ([]string, e
 	// no statuses at all: GitHub answers state "pending"; with statuses the combined state must be success
 	if st.Total > 0 && st.State != "success" {
 		return nil, waitFor("combined commit status is %s", st.State)
+	}
+	// #608: at least one check run or status passed. A head without checks (CI not started yet, or no CI at all)
+	// waits; neutral and skipped alone do not count, as nothing tested the head.
+	passed := false
+	for _, c := range out {
+		if strings.HasSuffix(c, ": success") {
+			passed = true
+			break
+		}
+	}
+	if !passed {
+		return nil, waitFor("no check passed on %s yet (a merge needs at least one successful check)", sha[:12])
 	}
 	sort.Strings(out)
 	return out, nil
@@ -532,8 +644,8 @@ func (s *server) mergeSend(ctx context.Context, method, path string, body, out a
 const auditPrefix = "AGENTDEV_AUDIT "
 
 // auditMerge writes the agent-merge audit entry: one stdout line (the cluster log keeps it). It also posts the entry
-// to POST /internal/merges/<agent> on the API, best effort: the merge is done. The API has no such endpoint yet and
-// answers 404, so today the stdout line is the only record.
+// to POST /internal/merges/<agent> on the API (#608, images/api/merges.go), which records it in the API audit log
+// (GET /api/audit). Best effort: the merge is done, so an API failure only leaves the stdout line.
 func (s *server) auditMerge(ctx context.Context, res *mergeResult) {
 	e := map[string]any{"time": time.Now().UTC().Format(time.RFC3339), "source": "forge", "action": "agent-merge",
 		"agent": s.c.AgentName, "result": "ok", "merge": res}

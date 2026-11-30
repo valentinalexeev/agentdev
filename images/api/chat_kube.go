@@ -57,7 +57,7 @@ var errNoAgentPod = &httpErr{409, "error", "the agent has no pod spec yet (the o
 // chat env vars the sidecar of a chat pod drops: router registration and wakes are the autonomous agent's, and so is
 // the gated merge (#578): without MERGE_MODE the sidecar of a chat pod has no POST /merge at all
 var chatSidecarDrop = map[string]bool{"WAKE_TOKEN": true, "REGISTER_TOKEN": true, "SELF_URL": true,
-	"MERGE_MODE": true, "MERGE_APPROVERS": true, "MERGE_METHOD": true}
+	"MERGE_MODE": true, "MERGE_APPROVERS": true, "MERGE_REVIEWERS": true, "MERGE_METHOD": true}
 
 // chatPod turns the agent's pod template into the interactive session pod. Everything not named here is the agent's.
 func chatPod(agent corev1.PodTemplateSpec, s chatSession, tokenSHA256 string, idle int) (corev1.PodSpec, error) {

@@ -345,11 +345,28 @@ func mergeValid(a *v1.Agent) string {
 			return "spec.merge.approvers: not a forge login"
 		}
 	}
+	if m.Mode == "gated" && len(m.Reviewers) == 0 {
+		return "spec.merge.reviewers: mode gated needs the logins whose \"Reviewer: OK at <sha>\" line allows a merge"
+	}
+	if len(m.Reviewers) > 20 {
+		return "spec.merge.reviewers: at most 20"
+	}
+	for _, l := range m.Reviewers {
+		if !mergeReviewerRe.MatchString(l) {
+			return "spec.merge.reviewers: not a forge login"
+		}
+		if strings.EqualFold(l, a.Name) {
+			return "spec.merge.reviewers: the agent cannot be its own reviewer"
+		}
+	}
 	return ""
 }
 
+// mergeReviewerRe: a GitHub login, or a GitHub App's bot login (#608; the sidecar checks it again).
+var mergeReviewerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$`)
+
 // mergeEnv passes spec.merge (#578) to the forge sidecar and the worker as MERGE_MODE=gated and
-// MERGE_APPROVERS; the sidecar always merges with a merge commit (the loop asks the sidecar only after an owner approved, so other
+// MERGE_APPROVERS and MERGE_REVIEWERS (#608); the sidecar always merges with a merge commit (the loop asks the sidecar only after an owner approved, so other
 // reviews are no security event; the sidecar decides). Nothing with mode
 // off or unset, so the pod template of an agent without the field is unchanged (no restart on upgrade).
 func mergeEnv(a *v1.Agent) []corev1.EnvVar {
@@ -357,7 +374,8 @@ func mergeEnv(a *v1.Agent) []corev1.EnvVar {
 	if m == nil || m.Mode != "gated" {
 		return nil
 	}
-	return []corev1.EnvVar{{Name: "MERGE_MODE", Value: "gated"}, {Name: "MERGE_APPROVERS", Value: strings.Join(m.Approvers, ",")}}
+	return []corev1.EnvVar{{Name: "MERGE_MODE", Value: "gated"}, {Name: "MERGE_APPROVERS", Value: strings.Join(m.Approvers, ",")},
+		{Name: "MERGE_REVIEWERS", Value: strings.Join(m.Reviewers, ",")}}
 }
 
 // diagnosticsEnv passes spec.diagnostics to the worker (#588): DIAG_RESOURCES=true and DIAG_INTERVAL_SECONDS turn on
