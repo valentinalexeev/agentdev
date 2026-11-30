@@ -227,17 +227,43 @@ func TestGuideFailureDoesNotBlockThePod(t *testing.T) {
 	getSTS(t, base, "ola") // the StatefulSet exists anyway
 }
 
+// probeExec is an executor that passes validExecutor, with SSH and the given probes.
+func probeExec(name, env, repo string, probes []v1.ExecutorProbe, mut func(*v1.Executor)) *v1.Executor {
+	return guideExec(name, env, repo, "", func(e *v1.Executor) {
+		e.Spec.ForgeSecret, e.Spec.SSH, e.Spec.Probes = "exec-"+name+"-forge", true, probes
+		e.Spec.Image = "tf@sha256:" + strings.Repeat("a", 64)
+		e.Spec.Plan.Command, e.Spec.Apply.Command = []string{"plan"}, []string{"apply"}
+		e.Spec.PRPlan = &v1.ExecutorCommand{Command: []string{"plan"}}
+		if mut != nil {
+			mut(e)
+		}
+	})
+}
+
+func guideTarget(name, executor, phase string) *v1.SSHTarget {
+	return &v1.SSHTarget{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: execNS},
+		Spec: v1.SSHTargetSpec{Host: name + ".example", Executor: executor}, Status: v1.SSHTargetStatus{Phase: phase}}
+}
+
 // #206 with #203 and #205: the guide names the registry cache when it is on, and lists the probe checks of the
-// executors of the agent's repository (not of other repositories, not of paused or SSH-less executors).
+// executors of the agent's repository (not of other repositories, not of paused, invalid or SSH-less executors, not
+// without a Ready SSHTarget, not when obs-mcp has no probe tools), the same set as ProbeServer.Catalogue.
 func TestGuideRegistryCacheAndProbes(t *testing.T) {
 	probes := []v1.ExecutorProbe{{Name: "service-status", Command: []string{"ps", "-C", "{service}"},
 		Args: []v1.ExecutorProbeArg{{Name: "service", Pattern: "[a-z]+"}}}, {Name: "uptime", Command: []string{"uptime"}},
 		{Name: "disk", Command: []string{"df"}, Sensitive: true}}
-	r, c := setup(t, agent("gina", nil),
-		guideExec("srv", "prod", "owner/repo", "", func(e *v1.Executor) { e.Spec.SSH = true; e.Spec.Probes = probes }),
+	objs := []client.Object{agent("gina", nil),
+		probeExec("srv", "prod", "owner/repo", probes, nil), guideTarget("srv-1", "srv", "Ready"),
 		guideExec("nossh", "dev", "owner/repo", "d", func(e *v1.Executor) { e.Spec.Probes = probes }),
-		guideExec("else", "else", "someone/else", "x", func(e *v1.Executor) { e.Spec.SSH = true; e.Spec.Probes = probes }))
-	r.D.ExecNS, r.D.RegistryProxy = execNS, "cluster"
+		probeExec("else", "else", "someone/else", probes, nil), guideTarget("else-1", "else", "Ready"),
+		probeExec("notready", "stage", "owner/repo", probes, nil), guideTarget("notready-1", "notready", "NotReady"),
+		probeExec("notarget", "qa", "owner/repo", probes, nil),
+		probeExec("invalid", "test", "owner/repo", probes, func(e *v1.Executor) { e.Spec.PRPlan = nil }),
+		guideTarget("invalid-1", "invalid", "Ready"),
+		probeExec("paused", "demo", "owner/repo", probes, func(e *v1.Executor) { e.Spec.Paused = true }),
+		guideTarget("paused-1", "paused", "Ready")}
+	r, c := setup(t, objs...)
+	r.D.ExecNS, r.D.RegistryProxy, r.D.ObsMCPProbes = execNS, "cluster", true
 	reconcile(t, r, "gina")
 	g, _ := guideOf(t, c, "gina")
 	for _, want := range []string{"agentdev registry cache", "server_checks", "server_check",
@@ -246,14 +272,23 @@ func TestGuideRegistryCacheAndProbes(t *testing.T) {
 			t.Errorf("guide lacks %q:\n%s", want, g)
 		}
 	}
-	for _, not := range []string{"executor nossh", "executor else"} {
+	for _, not := range []string{"executor nossh", "executor else", "executor notready", "executor notarget",
+		"executor invalid", "executor paused"} {
 		if strings.Contains(g, not) {
-			t.Errorf("guide has %q", not)
+			t.Errorf("guide has %q:\n%s", not, g)
 		}
 	}
 
+	// obs-mcp without the probe tools (OBS_MCP_PROBES off): no checks section, even with a Ready target
+	r1, c1 := setup(t, objs...)
+	r1.D.ExecNS = execNS
+	reconcile(t, r1, "gina")
+	if g1, _ := guideOf(t, c1, "gina"); strings.Contains(g1, "server_check") || strings.Contains(g1, "(executor ") {
+		t.Errorf("probe tools off, but the guide lists checks:\n%s", g1)
+	}
+
 	r2, c2 := setup(t, agent("gina", nil))
-	r2.D.RegistryProxy = "off"
+	r2.D.RegistryProxy, r2.D.ObsMCPProbes = "off", true
 	reconcile(t, r2, "gina")
 	g2, _ := guideOf(t, c2, "gina")
 	if strings.Contains(g2, "registry cache") || strings.Contains(g2, "server_check") {
@@ -265,12 +300,48 @@ func TestGuideRegistryCacheAndProbes(t *testing.T) {
 	for i := range many {
 		many[i] = v1.ExecutorProbe{Name: "check-" + string(rune('a'+i%26)) + string(rune('a'+i/26)), Command: []string{"true"}}
 	}
-	r3, c3 := setup(t, agent("gina", nil),
-		guideExec("srv", "prod", "owner/repo", "", func(e *v1.Executor) { e.Spec.SSH = true; e.Spec.Probes = many }))
-	r3.D.ExecNS = execNS
+	r3, c3 := setup(t, agent("gina", nil), probeExec("srv", "prod", "owner/repo", many, nil), guideTarget("srv-1", "srv", "Ready"))
+	r3.D.ExecNS, r3.D.ObsMCPProbes = execNS, true
 	reconcile(t, r3, "gina")
 	g3, _ := guideOf(t, c3, "gina")
 	if n := strings.Count(g3, " (executor srv)."); n != guideMaxChecks {
 		t.Errorf("%d check lines, want the cap %d:\n%s", n, guideMaxChecks, g3)
+	}
+}
+
+// #206: SSHTargets are not cached, so an agent whose repository has server checks is reconciled again on an interval;
+// a target that becomes Ready then shows its checks in the guide
+func TestGuideRefreshesForTargets(t *testing.T) {
+	tg := guideTarget("srv-1", "srv", "Enrolling")
+	r, c := setup(t, agent("gina", nil), probeExec("srv", "prod", "owner/repo",
+		[]v1.ExecutorProbe{{Name: "uptime", Command: []string{"uptime"}}}, nil), tg)
+	r.D.ExecNS, r.D.ObsMCPProbes = execNS, true
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "gina"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RequeueAfter == 0 || res.RequeueAfter > guideTargetRefresh {
+		t.Errorf("requeue after %v, want at most %v", res.RequeueAfter, guideTargetRefresh)
+	}
+	if g, _ := guideOf(t, c, "gina"); strings.Contains(g, "uptime (executor srv)") {
+		t.Errorf("target not Ready, but the guide lists its check:\n%s", g)
+	}
+	tg.Status.Phase = "Ready"
+	if err := c.Update(context.Background(), tg); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t, r, "gina")
+	if g, _ := guideOf(t, c, "gina"); !strings.Contains(g, "  - uptime (executor srv).") {
+		t.Errorf("target Ready, but the guide lacks its check:\n%s", g)
+	}
+
+	r2, _ := setup(t, agent("gina", nil))
+	r2.D.ExecNS, r2.D.ObsMCPProbes = execNS, true
+	res2, err := r2.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "gina"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.RequeueAfter == guideTargetRefresh {
+		t.Errorf("no server checks, but the guide refresh requeues")
 	}
 }

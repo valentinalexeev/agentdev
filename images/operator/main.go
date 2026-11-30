@@ -96,6 +96,8 @@ func main() {
 		AgentEgressHosts: os.Getenv("AGENT_EGRESS_HOSTS"), // harness guide text (#206)
 		RegistryProxy:    os.Getenv("REGISTRY_PROXY"),     // harness guide text (#206, #203)
 		ExecNS:           execNS,
+		// harness guide lists the server checks (#206, #205)
+		ObsMCPProbes: os.Getenv("OBS_MCP_PROBES") == "true",
 		// #251 part 3: empty or invalid gives the default (render.go)
 		AgentEphemeralRequest: os.Getenv("AGENT_EPHEMERAL_REQUEST"),
 		AgentEphemeralLimit:   os.Getenv("AGENT_EPHEMERAL_LIMIT"),

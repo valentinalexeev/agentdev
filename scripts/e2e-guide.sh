@@ -5,8 +5,9 @@
 #    servers, executors, probes) and the agent cannot edit it."
 #
 # Needs a kind cluster from infra/ansible/kind.yml with:
-#   -e registry_proxy=cluster --tags registry-cache,operator,agents   (the registry cache, #203; the guide names it)
-#   -e '{"obs_mcp": {"enabled": true}}' --tags mcp                    (obs-mcp with server checks, #205)
+#   -e registry_proxy=cluster -e '{"obs_mcp": {"enabled": true}}' --tags registry-cache,mcp,operator,agents
+# (the registry cache, #203, and obs-mcp with server checks, #205; the operator gets OBS_MCP_PROBES=true from
+# obs_mcp.enabled, so the tag operator runs with the same obs_mcp)
 # and an enrolled test server with the probe catalogue: this script runs
 #   scripts/e2e-ssh.sh probes
 # first (SSHTarget "e2e", Executor "e2e" on owner/playground, probes service-status and uptime), unless SKIP_SSH=1.
@@ -31,6 +32,9 @@ REPO_E2E="${FORGE_ADMIN_USER}/playground"
 TIMEOUT="${GUIDE_E2E_TIMEOUT:-1200}"
 
 k -n "${PLATFORM_NS}" get deploy obs-mcp >/dev/null 2>&1 || die "obs-mcp is not deployed (kind.yml --tags mcp with obs_mcp.enabled, #205)"
+probes_env=$(k -n "${PLATFORM_NS}" get deploy agentdev-operator \
+  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="OBS_MCP_PROBES")].value}' 2>/dev/null)
+[[ "${probes_env}" == true ]] || die "the operator has OBS_MCP_PROBES=${probes_env:-unset}: run kind.yml --tags operator with obs_mcp.enabled (#206)"
 
 if [[ "${SKIP_SSH:-0}" != 1 ]]; then
   log "Enrolled server and probe catalogue (scripts/e2e-ssh.sh probes)"

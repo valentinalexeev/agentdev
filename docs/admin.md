@@ -518,6 +518,12 @@ The guide shows these items:
 - The executors of the repository of the agent.
 - The server checks of these executors (#205), at most 20 lines. The guide tells the agent to use the MCP tools
   `server_checks` and `server_check` of obs-mcp. It tells the agent not to use `ssh`, `curl` or `/proc`.
+  The guide shows the checks only when `obs_mcp.enabled` and `obs_mcp.server_checks` are `true`. The playbooks set
+  the operator setting `OBS_MCP_PROBES` from these values.
+  The guide shows only the checks that `server_checks` shows: the executor has `ssh: true`, is valid, is not paused
+  and has a `Ready` SSHTarget.
+  The operator writes the guide again each 2 minutes when the repository has server checks. Thus a change of the
+  SSHTarget status shows in the guide after a maximum of 2 minutes.
 
 The fixed part of the guide is in the operator image. You cannot edit it.
 
@@ -533,6 +539,7 @@ Do this task when the guide must show a different list of hosts, a registry cach
    - For the hosts, change the egress allow-list. Refer to *Egress allow-list*.
    - For the registry cache, set `registry_proxy`. Refer to *Configure the registry cache*.
    - For the server checks, change `probes` of the executor. Refer to *Add a server check*.
+     Set `obs_mcp.enabled` to `true`. The operator gets this value only when you deploy it (step 2).
 2. Deploy the operator again:
    - On `kind`, run `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml --tags operator`.
    - On GKE, run the Ansible playbook `deploy.yml`.
@@ -545,11 +552,9 @@ Do this task to make sure that an agent uses the registry cache and the server c
 
 WARNING: The test runs a real Claude task. It uses a Claude credential and costs money.
 
-1. Deploy `kind` with the registry cache:
-   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e registry_proxy=cluster --tags registry-cache,operator,agents`
-2. Deploy obs-mcp with the server checks:
-   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e '{"obs_mcp": {"enabled": true}}' --tags mcp`
-3. Run `scripts/e2e-guide.sh`.
+1. Deploy `kind` with the registry cache and with obs-mcp:
+   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e registry_proxy=cluster -e '{"obs_mcp": {"enabled": true}}' --tags registry-cache,mcp,operator,agents`
+2. Run `scripts/e2e-guide.sh`.
    The script enrols a test server, gives an issue to the first agent and checks the result.
    Each check shows `PASS` or `FAIL`. The exit code is the number of failures.
 

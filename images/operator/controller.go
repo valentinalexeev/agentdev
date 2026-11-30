@@ -48,6 +48,9 @@ type Defaults struct {
 	AgentEgressHosts, ExecNS string
 	// RegistryProxy (#203, REGISTRY_PROXY): off, cluster or artifact_registry; the guide names the cache when it is on
 	RegistryProxy string
+	// ObsMCPProbes (#206, OBS_MCP_PROBES=true): obs-mcp is deployed with the probe tools (server_checks, server_check);
+	// the guide lists the checks only then
+	ObsMCPProbes bool
 	// ephemeral-storage of agent pods (#251 part 3): agent request and limit, forge mirror emptyDir and forge limit;
 	// empty or invalid: the defaults in render.go
 	AgentEphemeralRequest, AgentEphemeralLimit, ForgeMirrorLimit, ForgeEphemeralLimit string
@@ -182,8 +185,12 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	// the StatefulSet: it is logged and retried, and the pod starts with the security rules only meanwhile.
 	guideRetry := false
 	execs, err := r.executorsFor(ctx, &a)
+	var ready map[string]bool
 	if err == nil {
-		err = r.writeGuide(ctx, a.Namespace, a.Name, r.guideText(&a, execs))
+		ready, err = r.readyTargets(ctx)
+	}
+	if err == nil {
+		err = r.writeGuide(ctx, a.Namespace, a.Name, r.guideText(&a, execs, ready))
 	}
 	if err != nil {
 		l.Error(err, "harness guide not written, will retry", "agent", a.Name)
@@ -260,6 +267,11 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	if guideRetry && (after == 0 || after > 30*time.Second) {
 		after = 30 * time.Second
+	}
+	// SSHTargets are not in the cache (read through Direct, like the probe server): while the repository has server
+	// checks, the guide is rendered again on this interval, so a target that becomes Ready or not shows in it (#206)
+	if guideProbes(&a, execs, r.D.ObsMCPProbes) && (after == 0 || after > guideTargetRefresh) {
+		after = guideTargetRefresh
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
 }

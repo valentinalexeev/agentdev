@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -35,6 +36,8 @@ const (
 	guideMaxHosts  = 40
 	guideMaxExecs  = 20 // executor lines
 	guideMaxChecks = 20 // probe (server check) lines, over all executors
+	// guideTargetRefresh: how often the guide of an agent with server checks is rendered again (SSHTarget phases)
+	guideTargetRefresh = 2 * time.Minute
 )
 
 // guideStatic is the same for every agent. It is versioned with the operator image; admins cannot edit it, so no
@@ -66,8 +69,9 @@ var (
 	guideRepoRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 )
 
-// guideText renders the guide of agent a from trusted operator inputs only.
-func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
+// guideText renders the guide of agent a from trusted operator inputs only. ready holds the names of the executors that
+// have a Ready SSHTarget (readyTargets); only their checks are listed.
+func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor, ready map[string]bool) string {
 	name := a.Name
 	if !guideWordRe.MatchString(name) {
 		name = "(unnamed)"
@@ -147,10 +151,13 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 		b.WriteString("- No executor acts on this repository: infrastructure changes are not applied automatically.\n")
 	}
 
-	// probe catalogue (#205): the read-only checks of the executors of this repository, through obs-mcp
+	// probe catalogue (#205): the read-only checks of the executors of this repository, through obs-mcp. Only when
+	// obs-mcp has the probe tools (OBS_MCP_PROBES), and with the filters of ProbeServer.Catalogue (a Ready SSHTarget, a
+	// valid, unpaused executor with SSH), so the guide never lists a check that server_checks does not.
 	var checks []string
 	for _, e := range execs {
-		if e.Spec.Repo != a.Spec.Repo || e.Spec.Paused || !e.Spec.SSH || !guideWordRe.MatchString(e.Name) {
+		if !r.D.ObsMCPProbes || e.Spec.Repo != a.Spec.Repo || e.Spec.Paused || !e.Spec.SSH || !ready[e.Name] ||
+			validExecutor(&e) != "" || !guideWordRe.MatchString(e.Name) {
 			continue
 		}
 		for _, pr := range e.Spec.Probes {
@@ -197,6 +204,39 @@ func (r *AgentReconciler) executorsFor(ctx context.Context, a *v1.Agent) ([]v1.E
 	for _, e := range l.Items {
 		if e.Spec.Repo == a.Spec.Repo {
 			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+// guideProbes reports whether an executor of a's repository has server checks that the guide can list.
+func guideProbes(a *v1.Agent, execs []v1.Executor, on bool) bool {
+	for _, e := range execs {
+		if on && e.Spec.Repo == a.Spec.Repo && e.Spec.SSH && len(e.Spec.Probes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// readyTargets lists the executors that have a Ready SSHTarget (EXEC_NS), as ProbeServer.Catalogue does; none when
+// executors or the probe tools are off. SSHTargets are not in the cache: they are read directly, like the probe server.
+func (r *AgentReconciler) readyTargets(ctx context.Context) (map[string]bool, error) {
+	if r.D.ExecNS == "" || !r.D.ObsMCPProbes {
+		return nil, nil
+	}
+	rd := r.Direct
+	if rd == nil {
+		rd = r.Client
+	}
+	var l v1.SSHTargetList
+	if err := rd.List(ctx, &l, client.InNamespace(r.D.ExecNS)); err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, t := range l.Items {
+		if t.Status.Phase == "Ready" {
+			out[t.Spec.Executor] = true
 		}
 	}
 	return out, nil
