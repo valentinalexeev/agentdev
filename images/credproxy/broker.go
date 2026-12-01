@@ -216,6 +216,9 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := rewriteBody(resp, strings.TrimRight(rt.Upstream, "/"), self, value); err != nil {
 				return err
 			}
+			// ReverseProxy announces the declared trailer names (keys of resp.Trailer) before the body: a name that holds
+			// the value is dropped now, the values are redacted at EOF (review of #635)
+			redactHeader(resp.Trailer, value)
 			resp.Body = &trailerRedactor{ReadCloser: resp.Body, resp: resp, value: value}
 			return nil
 		},
@@ -227,8 +230,25 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.fail(w, http.StatusBadGateway, "upstream not reachable")
 		},
 	}
-	p.ServeHTTP(w, r)
+	p.ServeHTTP(&informationalRedactor{ResponseWriter: w, value: value}, r)
 }
+
+// informationalRedactor redacts the headers of 1xx responses (103 Early Hints): ReverseProxy forwards them from its
+// Got1xxResponse trace through WriteHeader, and ModifyResponse never sees them (review of #635).
+type informationalRedactor struct {
+	http.ResponseWriter
+	value string
+}
+
+func (w *informationalRedactor) WriteHeader(code int) {
+	if code < 200 {
+		redactHeader(w.Header(), w.value)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.ResponseController reach Flush and Hijack of the server's ResponseWriter.
+func (w *informationalRedactor) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // noteUse prints one broker-use event per agent, secret and hour (ADR 0003 D1: every use is a SecurityEvent, without
 // flooding the list with one event per package download).
