@@ -48,7 +48,7 @@ func TestCacheMatchesRoles(t *testing.T) {
 	resource := func(o client.Object) string {
 		n := strings.ToLower(reflect.TypeOf(o).Elem().Name())
 		switch o.(type) {
-		case *v1.Agent, *v1.Executor, *v1.ExecutorRun:
+		case *v1.Agent, *v1.Executor, *v1.ExecutorRun, *v1.SSHTarget:
 			return "agentdev.dev/" + n + "s"
 		case *appsv1.StatefulSet:
 			return "apps/statefulsets"
