@@ -76,7 +76,7 @@ kind_agents_egress_hosts: [api.anthropic.com, .github.com, .githubusercontent.co
 kind_agents_egress_extra_hosts: []
 kind_agents_forge_egress_hosts: [api.github.com, github.com]
 # toolchain preset downloads (#499): only the init container toolchain, with the egress-setup-proxy credential
-kind_agents_setup_egress_hosts: [dl.google.com, static.rust-lang.org]
+kind_agents_setup_egress_hosts: [dl.google.com, static.rust-lang.org, releases.hashicorp.com, awscli.amazonaws.com]
 kind_agents_timeout: 300
 # shared Claude credential (claude-shared), from the environment (set -a; source .env; set +a), never from -e
 kind_agents_shared_claude: >-

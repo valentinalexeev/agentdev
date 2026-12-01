@@ -62,7 +62,7 @@ forge_egress_hosts: [api.github.com, github.com]
 # toolchain preset downloads (#499): only the init container toolchain, with the egress-setup-proxy credential. The
 # hosts of the operator's preset catalogue (images/operator/toolchain.go ToolchainHosts). Add the download hosts of
 # your custom toolchains (#598) here: the operator refuses a custom toolchain with a host that is not in this list.
-setup_egress_hosts: [dl.google.com, static.rust-lang.org]
+setup_egress_hosts: [dl.google.com, static.rust-lang.org, releases.hashicorp.com, awscli.amazonaws.com]
 # Custom toolchains of this deployment (#598, docs/admin.md "Give an agent a toolchain"): name -> {files: [{name,
 # kind: tar|file|deb, strip, arch: {amd64|arm64|all: {url, sha256}}}], path, verify, hosts, env, allow}. Agents name
 # them in agents[].toolchain.custom. Empty: none.

@@ -330,6 +330,20 @@ installs it before the agent starts, and the agent can use it but not change it.
 |--------|----------|----------------|-------------------|
 | `go` | 1.27.4, 1.26.11 | `dl.google.com` | `GOTOOLCHAIN=local`, `GOPATH` and `GOMODCACHE` under `/state/cache/go` |
 | `rust` | 1.100.0 (rustup, profile minimal) | `static.rust-lang.org` | `RUSTUP_HOME` read-only, `CARGO_HOME=/state/cache/cargo` |
+| `terraform` (#565) | 1.17.2 | `releases.hashicorp.com` | `TF_PLUGIN_CACHE_DIR=/state/cache/terraform/plugins`, `CHECKPOINT_DISABLE=1`, `TF_IN_AUTOMATION=1` |
+| `gcloud` (#565) | 594.0.1 (with its bundled Python) | `dl.google.com` | `CLOUDSDK_CONFIG=/state/cache/gcloud`, prompts and update checks off |
+| `awsCli` (#565) | 2.42.7 (v2 only) | `awscli.amazonaws.com` | `AWS_PAGER` empty, `AWS_CLI_AUTO_PROMPT=off` |
+
+The infrastructure presets (#565) give an agent the command, not cloud access. They add no credentials and no agent
+egress host: the download hosts are setup egress hosts, for the init container only. For `terraform init`, add the
+provider hosts (for example `registry.terraform.io`, `releases.hashicorp.com`) to the agent's own hosts
+(`spec.egressHosts`, #599) if the agent needs them. The allow-list gets only `terraform fmt`, `validate`, `init` and
+`version`, `gcloud version` and `aws --version`. Plan and apply belong in an executor (ADR 0010 D5).
+
+How the checksums were pinned. terraform: HashiCorp's `SHA256SUMS`, with its signature checked against the key
+`C874 011F 0AB4 0511 0D02 1055 3436 5D94 72D7 468F`. gcloud: Google's published SHA-256 of the same archive content,
+computed again. AWS CLI: the `.sig` of each zip checked against the AWS CLI key
+`FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C`, then the SHA-256 computed. A new version follows the same steps.
 
 1. On `kind`: set `kind_agents_toolchain` for the agent, for example `{alice: {presets: {go: "1.27.4"}}}`.
    On GKE: set `agents[].toolchain` for the agent, for example `{presets: {go: "1.27.4", rust: "1.100.0"}}`.
@@ -348,6 +362,9 @@ installs it before the agent starts, and the agent can use it but not change it.
 |-----------|----------------|-------------------------|--------|
 | Go | about 250 MB | 1 to 3 GB | 10 GiB is enough |
 | Rust | about 550 MB | 2 to 6 GB (`CARGO_HOME`, `target/`) | 20 GiB or more |
+| terraform | about 100 MB | providers in `TF_PLUGIN_CACHE_DIR`, 100 MB or more each | 10 GiB is enough |
+| gcloud | about 500 MB | small | 10 GiB is enough |
+| AWS CLI | about 250 MB | small | 10 GiB is enough |
 
 A new size applies to new agents. To grow the volume of an existing agent, resize its PVC `state-agent-<name>-0`
 (the StorageClass must allow volume expansion).
@@ -461,7 +478,8 @@ that names it gets phase `invalid` with reason `InvalidToolchain`. The message t
 - a `path` entry that goes out of the toolchain;
 - an `env` name that agentdev sets (for example `PATH`, `HTTPS_PROXY`, `CLAUDE_*`, `ANTHROPIC_*`, `GIT_*`). A
   variable that agentdev or a preset already sets is never replaced;
-- the name of a preset (`go`, `rust`).
+- the name of a built-in preset: `go`, `rust`, `terraform`, `gcloud` and `awsCli` are reserved (#565). Rename a
+  custom toolchain with one of these names, or use the preset. Ansible stops with the same message.
 
 **When the install fails.** A checksum mismatch, a failed download or a failed `verify` gives reason `StepFailed`.
 A symbolic link that goes out of the toolchain also gives `StepFailed`. The pod stays in `Init`.
@@ -2822,7 +2840,7 @@ NOTE: The event shows only the method, the host and the port. The event does not
 | Allow-list | `api.anthropic.com`, `.github.com`, `.githubusercontent.com`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `index.crates.io`, `static.crates.io` (a leading dot also allows the subdomains) | `EGRESS_HOSTS` in `kind.vars.yml`; Ansible `egress_hosts` |
 | Forge hosts | `api.github.com`, `github.com`: the forge sidecar only (proxy credential in Secret `egress-forge-proxy`); refused for the agent container | `FORGE_EGRESS_HOSTS`; Ansible `forge_egress_hosts` |
 | Claude API | dropped from the agents' list while the credential proxy is on: agents call `claude-proxy` directly | `CLAUDE_PROXY`; Ansible `claude_proxy` |
-| Toolchain downloads | `dl.google.com`, `static.rust-lang.org`: the init container `toolchain` only (credential `egress-setup-proxy`); add the hosts of custom toolchains (#598) here | Ansible `setup_egress_hosts`; `kind`: `kind_setup_egress_hosts` |
+| Toolchain downloads | `dl.google.com`, `static.rust-lang.org`, `releases.hashicorp.com`, `awscli.amazonaws.com`: the init container `toolchain` only (credential `egress-setup-proxy`); add the hosts of custom toolchains (#598) here | Ansible `setup_egress_hosts`; `kind`: `kind_setup_egress_hosts` |
 | More hosts (all agents) | none | `EGRESS_EXTRA_HOSTS`; Ansible `egress_extra_hosts` |
 | Hosts for one agent (#599, maximum 64) | none: the agent has the list for all agents only | `Agent` `spec.egressHosts`; Ansible `agents[].egress_hosts`; kind `kind_agents_agent_hosts` |
 | Hosts for one executor | see "Deterministic executors" | `Executor` `spec.egressHosts`; Ansible `egress_hosts` of the executor |

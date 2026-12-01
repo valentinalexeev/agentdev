@@ -69,8 +69,38 @@ preset_rules() {
       case "${ARCH}" in amd64) t=x86_64-unknown-linux-gnu;; *) t=aarch64-unknown-linux-gnu;; esac
       kind=rustup bin=cargo/bin verify=(cargo --version)
       url_ok="https://static.rust-lang.org/rustup/archive/1.29.3/${t}/rustup-init";;
+    terraform)  # #565: the official zip, one binary
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      kind=zip bin=terraform/bin verify=(env CHECKPOINT_DISABLE=1 terraform version)
+      url_ok="https://releases.hashicorp.com/terraform/$2/terraform_$2_linux_${ARCH}.zip";;
+    gcloud)     # #565: the Google Cloud CLI archive (google-cloud-sdk/, bundled Python), the tar kind
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      case "${ARCH}" in amd64) t=x86_64;; *) t=arm;; esac
+      kind=tar bin=gcloud/bin
+      verify=(env CLOUDSDK_CORE_DISABLE_PROMPTS=1 CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK=1 gcloud version)
+      url_ok="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-$2-linux-${t}.tar.gz";;
+    awsCli)     # #565: the AWS CLI v2 bundle; only aws/dist is used (kind awscli)
+      [[ "$2" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 1
+      case "${ARCH}" in amd64) t=x86_64;; *) t=aarch64;; esac
+      kind=awscli bin=aws-cli verify=(env AWS_PAGER= aws --version)
+      url_ok="https://awscli.amazonaws.com/awscli-exe-linux-${t}-$2.zip";;
     *) return 1;;
   esac
+}
+
+# safe_zip <file> <prefix>: every entry of the zip is a plain relative path (no absolute path, no "..", no backslash)
+# below <prefix>, and none is a symlink. unzip itself also refuses "..", this is the second check.
+safe_zip() {
+  local e
+  keyless unzip -Z1 "$1" >/dev/null 2>&1 || return 1
+  while IFS= read -r e; do
+    [[ "${e}" == "$2"* && "${e}" != /* && "${e}" != *\\* && ! "/${e}/" =~ /\.\.?/ ]] || return 1
+  done < <(keyless unzip -Z1 "$1")
+  # zipinfo: the first character of each entry line is its type; l is a symlink. Read the whole listing first: with
+  # pipefail, grep -q closing the pipe early would make the pipeline fail and the check pass.
+  local info
+  info=$(keyless unzip -Z "$1" 2>/dev/null) || return 1
+  ! grep -q '^l' <<<"${info}"
 }
 
 # keyless [env options] <cmd..>: run without the setup proxy credential and without any proxy (so without egress)
@@ -103,6 +133,18 @@ install_preset() {
   case "${kind}" in
     tar)    # an archive with one top directory, unpacked as <dir>/<name> (go: <dir>/go/bin/go)
       mkdir -p "${dir}/${name}" && keyless tar -xzf "${file}" -C "${dir}/${name}" --strip-components=1 --no-same-owner || { echo "${name}: unpack failed"; return 1; };;
+    zip)    # #565 terraform: the official zip, unpacked into <dir>/<name>/bin (only the binary is kept)
+      safe_zip "${file}" "" || { echo "${name}: the zip has an entry outside the toolchain or a symlink"; return 1; }
+      mkdir -p "${dir}/${name}/bin" && keyless unzip -q -o "${file}" "${name}" -d "${dir}/${name}/bin" \
+        && [[ -f "${dir}/${name}/bin/${name}" && ! -L "${dir}/${name}/bin/${name}" ]] \
+        && chmod 0755 "${dir}/${name}/bin/${name}" || { echo "${name}: unpack failed"; return 1; };;
+    awscli) # #565: the AWS CLI v2 bundle. Only aws/dist is copied to <dir>/aws-cli. aws/install never runs: it makes
+      # absolute symlinks (they would break when .tmp-<key> moves to <key>), and no downloaded script runs here.
+      safe_zip "${file}" "aws/" || { echo "${name}: the zip has an entry outside aws/ or a symlink"; return 1; }
+      local unz="${work}/unzip"
+      rm -rf "${unz}" && mkdir -p "${unz}" && keyless unzip -q "${file}" 'aws/dist/*' -d "${unz}" \
+        && [[ -d "${unz}/aws/dist" && ! -L "${unz}/aws/dist" && -f "${unz}/aws/dist/aws" ]] \
+        && cp -a "${unz}/aws/dist" "${dir}/aws-cli" && rm -rf "${unz}" || { echo "${name}: unpack failed"; return 1; };;
     rustup) # the official rustup-init (URL and sha256 checked above) with a pinned toolchain, profile minimal; homes
       # inside <dir>, no PATH changes. It fetches the toolchain from static.rust-lang.org through the setup proxy.
       # Review of #537: it runs in the private temporary directory (not /state, where a planted rust-toolchain.toml

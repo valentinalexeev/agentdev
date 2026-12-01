@@ -252,17 +252,27 @@ func parseToolchains(raw, setupHosts string) (map[string]*customToolchain, error
 		if c == nil {
 			c = &customToolchain{}
 		}
-		if !customNameRE.MatchString(name) {
-			return nil, fmt.Errorf("TOOLCHAINS: %q is not a toolchain name (lower case, digits and dashes, at most 40)", name)
-		}
+		// a preset name first: awsCli does not match customNameRE, and the message must say why it is refused
 		if _, preset := toolchainCatalogue[name]; preset {
-			c.err = "the name of a preset"
+			c.err = fmt.Sprintf("%q is reserved for a built-in preset (%s): rename the custom toolchain", name, presetNames())
+		} else if !customNameRE.MatchString(name) {
+			return nil, fmt.Errorf("TOOLCHAINS: %q is not a toolchain name (lower case, digits and dashes, at most 40)", name)
 		} else {
 			c.err = checkCustom(c, allow)
 		}
 		out[name] = c
 	}
 	return out, nil
+}
+
+// presetNames: the names of the built-in presets, sorted, comma separated. A custom toolchain cannot use them.
+func presetNames() string {
+	n := make([]string, 0, len(toolchainCatalogue))
+	for k := range toolchainCatalogue {
+		n = append(n, k)
+	}
+	sort.Strings(n)
+	return strings.Join(n, ", ")
 }
 
 // customsOf: the custom toolchains the Agent names, in the order of spec.toolchain.custom. A message for the first

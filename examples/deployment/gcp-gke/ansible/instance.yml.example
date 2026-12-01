@@ -23,7 +23,7 @@ agents:
 # for all agents (an agent's own keys win): agent_retries: {infrastructure: 4}, agent_diagnostics: {resources: true}
 # Custom toolchains of this deployment (agentdev #598, docs/admin.md "Give an agent a custom toolchain"). Add every
 # download host to setup_egress_hosts too:
-# setup_egress_hosts: [dl.google.com, static.rust-lang.org, github.com, objects.githubusercontent.com]
+# setup_egress_hosts: [dl.google.com, static.rust-lang.org, releases.hashicorp.com, awscli.amazonaws.com, github.com, objects.githubusercontent.com]
 # toolchains:
 #   shell-tools:
 #     files:
