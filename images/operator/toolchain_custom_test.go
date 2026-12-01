@@ -170,6 +170,9 @@ func TestCustomToolchainInvalidAgent(t *testing.T) {
 func TestCustomToolchainChecks(t *testing.T) {
 	cases := map[string][2]string{
 		"preset name":        {`{"shell-tools":`, `{"go":`},
+		"preset terraform":   {`{"shell-tools":`, `{"terraform":`},
+		"preset gcloud":      {`{"shell-tools":`, `{"gcloud":`},
+		"preset awsCli":      {`{"shell-tools":`, `{"awsCli":`},
 		"http url":           {`https://github.com/bats-core`, `http://github.com/bats-core`},
 		"user info":          {`https://github.com/bats-core`, `https://x@github.com/bats-core`},
 		"query":              {`v1.11.1.tar.gz"`, `v1.11.1.tar.gz?x=1"`},

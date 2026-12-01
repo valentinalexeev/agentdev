@@ -1,6 +1,16 @@
 ---
 # Same result as the old 12-operator.sh: namespaces with the cost labels (#184), the image, the CRDs, the operator and
 # the executor egress (#135). The operator restarts only after a new local image or a changed manifest.
+- name: Custom toolchains do not use the name of a built-in preset (#565)
+  ansible.builtin.assert:
+    that: (operator_toolchains | default({}) | list | intersect(operator_preset_names)) | length == 0
+    fail_msg: >-
+      operator_toolchains: {{ operator_toolchains | default({}) | list | intersect(operator_preset_names) | join(', ') }}
+      reserved for a built-in preset ({{ operator_preset_names | join(', ') }}): rename the custom toolchain
+    quiet: true
+  vars:
+    operator_preset_names: [awsCli, gcloud, go, rust, terraform]
+
 - name: Namespaces with the cost labels (#184)
   kubernetes.core.k8s:
     context: "{{ operator_context }}"

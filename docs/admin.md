@@ -478,7 +478,8 @@ that names it gets phase `invalid` with reason `InvalidToolchain`. The message t
 - a `path` entry that goes out of the toolchain;
 - an `env` name that agentdev sets (for example `PATH`, `HTTPS_PROXY`, `CLAUDE_*`, `ANTHROPIC_*`, `GIT_*`). A
   variable that agentdev or a preset already sets is never replaced;
-- the name of a preset (`go`, `rust`).
+- the name of a built-in preset: `go`, `rust`, `terraform`, `gcloud` and `awsCli` are reserved (#565). Rename a
+  custom toolchain with one of these names, or use the preset. Ansible stops with the same message.
 
 **When the install fails.** A checksum mismatch, a failed download or a failed `verify` gives reason `StepFailed`.
 A symbolic link that goes out of the toolchain also gives `StepFailed`. The pod stays in `Init`.

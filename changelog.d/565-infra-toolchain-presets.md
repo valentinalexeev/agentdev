@@ -13,7 +13,8 @@ Three new toolchain presets for agents: `terraform` 1.17.2, `gcloud` 594.0.1 and
 (`spec.toolchain.presets`, Ansible `agents[].toolchain.presets`). Each download has a SHA-256 pinned per architecture,
 checked against the vendor's signature or published value. The presets add no credentials and no agent egress host.
 `setup_egress_hosts` now includes `releases.hashicorp.com` and `awscli.amazonaws.com`: add them if you override it.
-The worker image installs `unzip`. Docs: `docs/admin.md`, "Give an agent a toolchain".
+The worker image installs `unzip`. The names `terraform`,
+`gcloud` and `awsCli` are now reserved for these presets: a custom toolchain (#598) cannot use them. Docs: `docs/admin.md`, "Give an agent a toolchain".
 
 ## Description
 
