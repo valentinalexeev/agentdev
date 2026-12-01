@@ -21,7 +21,7 @@ func psFixture() (*ProjectSecretReconciler, client.Client, *v1.ProjectSecret) {
 	_ = clientgoscheme.AddToScheme(s)
 	_ = v1.AddToScheme(s)
 	ps := &v1.ProjectSecret{ObjectMeta: metav1.ObjectMeta{Name: "npm", Namespace: ns, UID: "u1", Generation: 1},
-		Spec: v1.ProjectSecretSpec{Scope: "project", Project: "o/r", Mode: "broker",
+		Spec: v1.ProjectSecretSpec{Scope: "repo", Repo: "o/r", Mode: "broker",
 			Broker: &v1.ProjectSecretBroker{Upstream: "https://npm.example.com", Header: "Authorization", Scheme: "bearer"}}}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(ps).WithStatusSubresource(ps).Build()
 	return &ProjectSecretReconciler{Client: c, NS: ns, Store: "agentdev-secrets", Refresh: 60e9}, c, ps

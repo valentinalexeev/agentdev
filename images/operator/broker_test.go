@@ -17,10 +17,10 @@ import (
 func brokerPS(name, scope, owner string) *v1.ProjectSecret {
 	ps := &v1.ProjectSecret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1.ProjectSecretSpec{Scope: scope, Mode: "broker", Broker: &v1.ProjectSecretBroker{Upstream: "https://npm.example.com/base"}}}
-	if scope == "project" {
-		ps.Spec.Project = owner
+	if scope == "repo" {
+		ps.Spec.Repo = owner
 	} else { // scope agent records the agent's repository (fixtures: owner/repo, see agent())
-		ps.Spec.Agent, ps.Spec.Project = owner, "owner/repo"
+		ps.Spec.Agent, ps.Spec.Repo = owner, "owner/repo"
 	}
 	return ps
 }
@@ -34,12 +34,12 @@ func envPS(name, scope, owner, variable string) *v1.ProjectSecret {
 
 func TestBrokerRoutesScopes(t *testing.T) {
 	agents := []v1.Agent{*agent("alice", nil), *agent("bob", nil), *agent("carol", func(a *v1.Agent) { a.Spec.Repo = "other/repo" })}
-	secrets := []v1.ProjectSecret{*brokerPS("npm", "project", "owner/repo"), func() v1.ProjectSecret {
+	secrets := []v1.ProjectSecret{*brokerPS("npm", "repo", "owner/repo"), func() v1.ProjectSecret {
 		p := brokerPS("mine", "agent", "carol")
-		p.Spec.Project = "other/repo"
+		p.Spec.Repo = "other/repo"
 		return *p
 	}(),
-		*envPS("db", "project", "owner/repo", "DB_PASSWORD")}
+		*envPS("db", "repo", "owner/repo", "DB_PASSWORD")}
 	routes, src := brokerRoutes(secrets, agents)
 	var m map[string]brokerRoute
 	if err := json.Unmarshal([]byte(routes), &m); err != nil {
@@ -63,7 +63,7 @@ func TestBrokerRoutesScopes(t *testing.T) {
 func TestBrokerSyncWritesRoutesAndVolume(t *testing.T) {
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: brokerName, Namespace: ns}}
 	dep.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: brokerValuesVol, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{}}}}
-	_, c := setup(t, agent("alice", nil), brokerPS("npm", "project", "owner/repo"), dep)
+	_, c := setup(t, agent("alice", nil), brokerPS("npm", "repo", "owner/repo"), dep)
 	s := &BrokerSync{Client: c, Direct: c, NS: ns}
 	ctx := context.Background()
 	if err := s.Sync(ctx); err != nil {
@@ -93,8 +93,8 @@ func TestBrokerSyncWritesRoutesAndVolume(t *testing.T) {
 }
 
 func TestSecretEnvAndBrokerEnv(t *testing.T) {
-	r, c := setup(t, agent("alice", nil), envPS("db", "project", "owner/repo", "DB_PASSWORD"),
-		envPS("other", "agent", "bob", "BOB_ONLY"), envPS("dup", "agent", "alice", "DB_PASSWORD"), brokerPS("npm", "project", "owner/repo"))
+	r, c := setup(t, agent("alice", nil), envPS("db", "repo", "owner/repo", "DB_PASSWORD"),
+		envPS("other", "agent", "bob", "BOB_ONLY"), envPS("dup", "agent", "alice", "DB_PASSWORD"), brokerPS("npm", "repo", "owner/repo"))
 	r.D.Secrets, r.D.BrokerURL = true, "http://credential-broker.coding-agents.svc.cluster.local:8080"
 	reconcile(t, r, "alice")
 	s := getSTS(t, c, "alice")
@@ -160,7 +160,7 @@ func TestSecretEnvAndBrokerEnv(t *testing.T) {
 }
 
 func TestSecretsOffByDefault(t *testing.T) {
-	r, c := setup(t, agent("alice", nil), envPS("db", "project", "owner/repo", "DB_PASSWORD"))
+	r, c := setup(t, agent("alice", nil), envPS("db", "repo", "owner/repo", "DB_PASSWORD"))
 	reconcile(t, r, "alice")
 	if hasEnv(container(getSTS(t, c, "alice"), "agent"), "DB_PASSWORD") || hasEnv(container(getSTS(t, c, "alice"), "agent"), "AGENTDEV_BROKER_URL") {
 		t.Error("secrets applied without SECRETS_STORE")
@@ -191,10 +191,10 @@ func envOfC(c *corev1.Container, k string) string {
 // Review of #272: a repository is (forge, name), and scope agent is bound to the agent's repository at creation.
 func TestUsableByForgeAndRecreatedAgent(t *testing.T) {
 	gh := agent("alice", func(a *v1.Agent) { a.Spec.Forge = "github" })
-	if usableBy(brokerPS("npm", "project", "owner/repo"), gh) {
-		t.Error("a Gitea project secret reached the GitHub agent of the same repository name")
+	if usableBy(brokerPS("npm", "repo", "owner/repo"), gh) {
+		t.Error("a Gitea repo secret reached the GitHub agent of the same repository name")
 	}
-	ps := brokerPS("npm", "project", "owner/repo")
+	ps := brokerPS("npm", "repo", "owner/repo")
 	ps.Spec.Forge = "github"
 	if !usableBy(ps, gh) || usableBy(ps, agent("bob", nil)) {
 		t.Error("forge github: wrong agents")
@@ -214,9 +214,9 @@ func TestUsableByForgeAndRecreatedAgent(t *testing.T) {
 // Review of #272 (and #277): a mode-env secret named like a variable agentdev sets never overrides it, even when
 // the CRD rule does not refuse the name; the attempt is a SecurityEvent.
 func TestSecretEnvCannotOverridePlatformEnv(t *testing.T) {
-	r, c := setup(t, agent("alice", nil), envPS("a-repo", "project", "owner/repo", "REPO"),
-		envPS("b-poll", "project", "owner/repo", "POLL_SECONDS"), envPS("c-noproxy", "project", "owner/repo", "NO_PROXY"),
-		envPS("d-db", "project", "owner/repo", "DB_PASSWORD"))
+	r, c := setup(t, agent("alice", nil), envPS("a-repo", "repo", "owner/repo", "REPO"),
+		envPS("b-poll", "repo", "owner/repo", "POLL_SECONDS"), envPS("c-noproxy", "repo", "owner/repo", "NO_PROXY"),
+		envPS("d-db", "repo", "owner/repo", "DB_PASSWORD"))
 	r.D.Secrets, r.D.EgressProxy = true, "http://egress:3128"
 	reconcile(t, r, "alice")
 	ag := container(getSTS(t, c, "alice"), "agent")
@@ -253,7 +253,7 @@ func TestSecretEnvCannotOverridePlatformEnv(t *testing.T) {
 	}
 }
 
-// private npm registries (#248): an agent of project A gets A's scope through the broker, never B's; no credential
+// private npm registries (#248): an agent of repository A gets A's scope through the broker, never B's; no credential
 func TestNpmrcPrivateRegistries(t *testing.T) {
 	scoped := func(name, scope, owner, npm string) *v1.ProjectSecret {
 		ps := brokerPS(name, scope, owner)
@@ -261,8 +261,8 @@ func TestNpmrcPrivateRegistries(t *testing.T) {
 		return ps
 	}
 	r, c := setup(t, agent("alice", nil), agent("carol", func(a *v1.Agent) { a.Spec.Repo = "other/repo" }),
-		scoped("acme-npm", "project", "owner/repo", "@acme"), scoped("b-npm", "project", "other/repo", "@beta"),
-		scoped("zz-dup", "project", "owner/repo", "@acme"), brokerPS("plain", "project", "owner/repo"))
+		scoped("acme-npm", "repo", "owner/repo", "@acme"), scoped("b-npm", "repo", "other/repo", "@beta"),
+		scoped("zz-dup", "repo", "owner/repo", "@acme"), brokerPS("plain", "repo", "owner/repo"))
 	r.D.Secrets, r.D.BrokerURL = true, "http://credential-broker.coding-agents.svc.cluster.local:8080"
 	reconcile(t, r, "alice")
 	reconcile(t, r, "carol")
@@ -310,7 +310,7 @@ func TestNpmrcPrivateRegistries(t *testing.T) {
 }
 
 func TestNpmrcOffWithoutBroker(t *testing.T) {
-	ps := brokerPS("acme-npm", "project", "owner/repo")
+	ps := brokerPS("acme-npm", "repo", "owner/repo")
 	ps.Spec.Broker.NpmScope = "@acme"
 	if npmrcText("", agent("alice", nil), []v1.ProjectSecret{*ps}) != "" {
 		t.Error("npmrc without a broker")

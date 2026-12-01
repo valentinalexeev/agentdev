@@ -10,8 +10,9 @@ import (
 // set, rotate, delete). The operator syncs it with External Secrets Operator into the Secret ps-<name> next to the
 // broker; agent pods never mount it (mode broker).
 //
-// Scopes in the first release (owner decision on #202): project (every agent of the repository) and agent (one
-// agent). user follows with #26; instance stays with the admin's Ansible Secrets.
+// Scopes in the first release (owner decision on #202): repo (every agent of the repository, spec.repo; #643
+// renamed it from scope project and spec.project) and agent (one agent). user follows with #26; instance stays with
+// the admin's Ansible Secrets.
 
 // ProjectSecretBroker is mode broker: the credential broker (generalised credproxy) adds the credential to requests
 // for one upstream. The agent calls the broker as the tool's base URL; it never sees the value.
@@ -57,27 +58,27 @@ type ProjectSecretEnv struct {
 
 // ProjectSecretSpec is written by the API for project maintainers (or by admins). Scope, owner and mode never change:
 // delete and add again.
-// +kubebuilder:validation:XValidation:rule="self.scope != 'project' || (has(self.project) && !has(self.agent))",message="scope project needs spec.project and no spec.agent"
-// +kubebuilder:validation:XValidation:rule="self.scope != 'agent' || (has(self.agent) && has(self.project))",message="scope agent needs spec.agent and spec.project (the agent's repository)"
+// +kubebuilder:validation:XValidation:rule="self.scope != 'repo' || (has(self.repo) && !has(self.agent))",message="scope repo needs spec.repo and no spec.agent"
+// +kubebuilder:validation:XValidation:rule="self.scope != 'agent' || (has(self.agent) && has(self.repo))",message="scope agent needs spec.agent and spec.repo (the agent's repository)"
 // +kubebuilder:validation:XValidation:rule="self.mode != 'broker' || (has(self.broker) && !has(self.env))",message="mode broker needs spec.broker and no spec.env"
 // +kubebuilder:validation:XValidation:rule="self.mode != 'env' || (has(self.env) && !has(self.broker))",message="mode env needs spec.env and no spec.broker"
-// +kubebuilder:validation:XValidation:rule="self.scope == oldSelf.scope && self.mode == oldSelf.mode && (has(self.project) ? has(oldSelf.project) && self.project == oldSelf.project : !has(oldSelf.project)) && (has(self.agent) ? has(oldSelf.agent) && self.agent == oldSelf.agent : !has(oldSelf.agent)) && (has(self.forge) ? has(oldSelf.forge) && self.forge == oldSelf.forge : !has(oldSelf.forge))",message="scope, project, agent, forge and mode are immutable"
+// +kubebuilder:validation:XValidation:rule="self.scope == oldSelf.scope && self.mode == oldSelf.mode && (has(self.repo) ? has(oldSelf.repo) && self.repo == oldSelf.repo : !has(oldSelf.repo)) && (has(self.agent) ? has(oldSelf.agent) && self.agent == oldSelf.agent : !has(oldSelf.agent)) && (has(self.forge) ? has(oldSelf.forge) && self.forge == oldSelf.forge : !has(oldSelf.forge))",message="scope, repo, agent, forge and mode are immutable"
 type ProjectSecretSpec struct {
-	// +kubebuilder:validation:Enum=project;agent
+	// +kubebuilder:validation:Enum=repo;agent
 	Scope string `json:"scope"`
-	// Forge of spec.project. A repository is identified by (forge, owner/name): acme/app on in-cluster Gitea, where
+	// Forge of spec.repo. A repository is identified by (forge, owner/name): acme/app on in-cluster Gitea, where
 	// anyone may create the org, is not acme/app on GitHub.
 	// +kubebuilder:validation:Enum=gitea;github
 	// +kubebuilder:default=gitea
 	// +optional
 	Forge string `json:"forge,omitempty"`
-	// Repository whose agents may use it, owner/name. Scope project: every agent of it. Scope agent: the agent's
+	// Repository whose agents may use it, owner/name. Scope repo: every agent of it. Scope agent: the agent's
 	// repository when the secret was created; the secret applies only while the agent still works on it, so an agent
 	// recreated under the same name for another repository does not inherit it.
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`
 	// +kubebuilder:validation:MaxLength=201
-	Project string `json:"project,omitempty"`
+	Repo string `json:"repo,omitempty"`
 	// Agent that may use it (scope agent).
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
@@ -122,7 +123,7 @@ type ProjectSecretStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=psec
 // +kubebuilder:printcolumn:name="Scope",type=string,JSONPath=`.spec.scope`
-// +kubebuilder:printcolumn:name="Project",type=string,JSONPath=`.spec.project`
+// +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repo`
 // +kubebuilder:printcolumn:name="Agent",type=string,JSONPath=`.spec.agent`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.mode`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`

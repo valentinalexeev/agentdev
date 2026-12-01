@@ -184,7 +184,7 @@ Asked in the issues with `needs-decision`; all answered "as proposed" on 2026-11
 
 ## Implementation of D1 (#202)
 
-- **`ProjectSecret`** (`agentdev.dev/v1alpha1`, agents namespace): `scope` (`project` with `spec.project`, or
+- **`ProjectSecret`** (`agentdev.dev/v1alpha1`, agents namespace): `scope` (`repo` with `spec.repo`, or
   `agent` with `spec.agent`), `mode` (`broker` with `spec.broker.upstream`, header and scheme; or `env` with
   `spec.env.name` and `riskAccepted: true`). It holds no value. Scope, owner and mode are immutable (CEL).
   `identity`, `executor` and `ssh` need no stored value here (Workload Identity, `exec-*` Secrets, ADR 0007).

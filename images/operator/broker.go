@@ -4,8 +4,8 @@ package main
 // (Deployment credential-broker, manifests/credential-broker.yaml.tmpl). The operator keeps two things of it current:
 //
 //   - ConfigMap credential-broker-routes, key routes.json: for every ProjectSecret in mode broker its upstream, header,
-//     scheme and the agents allowed to use it (scope agent: that agent; scope project: every Agent whose spec.repo is
-//     the project). The broker re-reads it on every request.
+//     scheme and the agents allowed to use it (scope agent: that agent; scope repo: every Agent whose spec.repo is
+//     the secret's spec.repo). The broker re-reads it on every request.
 //   - the projected volume "values" of the Deployment: one optional source per broker secret, ps-<name> key value as
 //     file <name>. A new or removed secret changes the pod template (one restart of the broker); a rotated value
 //     arrives in the mounted file without one.
@@ -79,10 +79,10 @@ func orGitea(f string) string {
 // repository recorded at creation, so an agent recreated under the same name for another repository does not
 // inherit the secret (review of #272).
 func usableBy(ps *v1.ProjectSecret, a *v1.Agent) bool {
-	if ps.Spec.Project == "" || ps.Spec.Project != a.Spec.Repo || orGitea(ps.Spec.Forge) != orGitea(a.Spec.Forge) {
+	if ps.Spec.Repo == "" || ps.Spec.Repo != a.Spec.Repo || orGitea(ps.Spec.Forge) != orGitea(a.Spec.Forge) {
 		return false
 	}
-	return ps.Spec.Scope == "project" || (ps.Spec.Scope == "agent" && ps.Spec.Agent == a.Name)
+	return ps.Spec.Scope == "repo" || (ps.Spec.Scope == "agent" && ps.Spec.Agent == a.Name)
 }
 
 // brokerRoutes renders routes.json and the value sources for all broker secrets.
