@@ -232,6 +232,8 @@ export interface ProjectSecret {
   phase: 'pending' | 'ready' | 'error'
   message?: string
   syncedAt?: string
+  // set when the object still uses spec.project or scope project (deprecated, removed in 2.0.0; #643)
+  deprecated?: string
 }
 
 export interface NewSecret {

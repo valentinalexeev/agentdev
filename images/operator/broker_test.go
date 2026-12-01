@@ -321,3 +321,26 @@ func TestNpmrcOffWithoutBroker(t *testing.T) {
 		t.Error("NPM_CONFIG_GLOBALCONFIG without a broker")
 	}
 }
+
+// #643: a v1.3.0 ProjectSecret (scope project, spec.project) routes exactly like scope repo with spec.repo.
+func TestBrokerRoutesDeprecatedProject(t *testing.T) {
+	agents := []v1.Agent{*agent("alice", nil), *agent("carol", func(a *v1.Agent) { a.Spec.Repo = "other/repo" })}
+	old := brokerPS("npm", "repo", "owner/repo")
+	old.Spec.Scope, old.Spec.Repo, old.Spec.Project = "project", "", "owner/repo"
+	oldAgent := brokerPS("mine", "agent", "alice")
+	oldAgent.Spec.Repo, oldAgent.Spec.Project = "", "owner/repo"
+	routes, _ := brokerRoutes([]v1.ProjectSecret{*old, *oldAgent}, agents)
+	var m map[string]brokerRoute
+	if err := json.Unmarshal([]byte(routes), &m); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(m["npm"].Agents, ",") != "alice" || strings.Join(m["mine"].Agents, ",") != "alice" {
+		t.Fatalf("routes %s", routes)
+	}
+	if psDeprecated(&old.Spec) != "spec.project and scope project" || psDeprecated(&oldAgent.Spec) != "spec.project" {
+		t.Errorf("deprecated %q %q", psDeprecated(&old.Spec), psDeprecated(&oldAgent.Spec))
+	}
+	if d := psDeprecated(&brokerPS("n", "repo", "owner/repo").Spec); d != "" {
+		t.Errorf("new names reported deprecated: %q", d)
+	}
+}

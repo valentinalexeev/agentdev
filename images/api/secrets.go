@@ -130,6 +130,9 @@ type projectSecret struct {
 	Phase       string `json:"phase"`
 	Message     string `json:"message,omitempty"`
 	SyncedAt    string `json:"syncedAt,omitempty"`
+	// Deprecated names the deprecated names the object uses (spec.project, scope project; #643, removed in 2.0.0
+	// by #648). Repo and Scope are already translated: repo is the effective repository, scope project reads as repo.
+	Deprecated string `json:"deprecated,omitempty"`
 }
 
 func fromPSObject(u unstructured.Unstructured) projectSecret {
@@ -139,6 +142,19 @@ func fromPSObject(u unstructured.Unstructured) projectSecret {
 		Header: str("spec", "broker", "header"), Scheme: str("spec", "broker", "scheme"), EnvName: str("spec", "env", "name"),
 		Description: str("spec", "description"), Phase: str("status", "phase"), Message: str("status", "message"),
 		SyncedAt: str("status", "syncedAt")}
+	// v1.3.0 objects (#643): spec.project and scope project read as repo, and say they are deprecated
+	var dep []string
+	if p.Repo == "" {
+		if old := str("spec", "project"); old != "" {
+			p.Repo = old
+			dep = append(dep, "spec.project")
+		}
+	}
+	if p.Scope == "project" {
+		p.Scope = "repo"
+		dep = append(dep, "scope project")
+	}
+	p.Deprecated = strings.Join(dep, " and ")
 	if p.Forge == "" { // objects from before spec.forge: the annotation, else gitea (the CRD default)
 		p.Forge = u.GetAnnotations()[forgeAnnotation]
 	}
@@ -273,7 +289,7 @@ func parseNewFields(m map[string]json.RawMessage) (projectSecret, bool, error) {
 	risk := false
 	for k := range m {
 		switch k {
-		case "name", "scope", "repo", "agent", "forge", "mode", "broker", "env", "description", "value":
+		case "name", "scope", "repo", "project", "agent", "forge", "mode", "broker", "env", "description", "value":
 		default:
 			return p, false, invalid(fmt.Sprintf("unknown field %q", k))
 		}
@@ -283,6 +299,17 @@ func parseNewFields(m map[string]json.RawMessage) (projectSecret, bool, error) {
 		return p, false, invalid("name must be a DNS label (a-z, 0-9, -) of at most 50 characters")
 	}
 	p.Scope, _ = str(m, "scope")
+	// deprecated request names (#643): scope project and field project are accepted as repo; writes use spec.repo
+	if m["project"] != nil {
+		if m["repo"] != nil {
+			return p, false, invalid("set repo, not both repo and project (deprecated)")
+		}
+		m["repo"] = m["project"]
+		delete(m, "project")
+	}
+	if p.Scope == "project" {
+		p.Scope = "repo"
+	}
 	p.Forge = "gitea"
 	if f, ok := str(m, "forge"); ok {
 		p.Forge = f

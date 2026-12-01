@@ -276,3 +276,43 @@ func TestReservedEnvMatchesCRD(t *testing.T) {
 		}
 	}
 }
+
+// #643: the deprecated request names project and scope project are accepted and written as spec.repo and scope repo;
+// a v1.3.0 object (spec.project, scope project) reads as repo and says it is deprecated; nothing broader is accepted.
+func TestSecretsDeprecatedProject(t *testing.T) {
+	gitea := fakeGitea(t)
+	defer gitea.Close()
+	e := secretsEnv(t, gitea.URL)
+	old := `{"name":"npm","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://npm.example.com"},"value":"tok-SECRET-123"}`
+	if w := e.call("POST", "/api/secrets", "admin", old); w.Code != 201 {
+		t.Fatal(w.Body)
+	}
+	u, _ := e.k.GetPS(context.Background(), "npm")
+	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
+	if spec["repo"] != "owner/x" || spec["scope"] != "repo" || spec["project"] != nil {
+		t.Errorf("spec %v: writes must use spec.repo and scope repo", spec)
+	}
+	for name, body := range map[string]string{
+		"both":          `{"name":"x","scope":"repo","repo":"owner/x","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"agent+project": `{"name":"x","scope":"agent","agent":"alice","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"bad project":   `{"name":"x","scope":"project","project":"../x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"other scope":   `{"name":"x","scope":"instance","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+	} {
+		if w := e.call("POST", "/api/secrets", "admin", body); w.Code != 400 {
+			t.Errorf("%s: status %d %s", name, w.Code, w.Body)
+		}
+	}
+
+	v130 := unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "legacy"},
+		"spec": map[string]any{"scope": "project", "project": "owner/x", "forge": "gitea", "mode": "broker"}}}
+	p := fromPSObject(v130)
+	if p.Repo != "owner/x" || p.Scope != "repo" || p.Deprecated != "spec.project and scope project" {
+		t.Errorf("v1.3.0 object read as %+v", p)
+	}
+	if b := jsonOf(p); strings.Contains(b, `"project"`) || !strings.Contains(b, `"deprecated":"spec.project and scope project"`) {
+		t.Errorf("json %s", b)
+	}
+	if p := fromPSObject(*u); p.Deprecated != "" {
+		t.Errorf("new object deprecated: %q", p.Deprecated)
+	}
+}

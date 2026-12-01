@@ -42,7 +42,7 @@ export function Secrets({ token, onExpired }: { token: string; onExpired: () => 
             {list.map((s) => (
               <tr key={s.name}>
                 <td><code>{s.name}</code>{s.description && <div className="agd-muted">{s.description}</div>}</td>
-                <td>{s.scope === 'repo' ? `repo ${s.repo}` : `agent ${s.agent}`}</td>
+                <td>{s.scope === 'repo' ? `repo ${s.repo}` : `agent ${s.agent}`}{s.deprecated && <small title="Deprecated, removed in 2.0.0: delete and add the secret again to use repo"> ({s.deprecated}: deprecated)</small>}</td>
                 <td>
                   {s.mode === 'broker'
                     ? <>broker: <code>{s.upstream}</code> ({s.header} {s.scheme})</>

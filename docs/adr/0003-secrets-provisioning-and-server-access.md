@@ -187,6 +187,9 @@ Asked in the issues with `needs-decision`; all answered "as proposed" on 2026-11
 - **`ProjectSecret`** (`agentdev.dev/v1alpha1`, agents namespace): `scope` (`repo` with `spec.repo`, or
   `agent` with `spec.agent`), `mode` (`broker` with `spec.broker.upstream`, header and scheme; or `env` with
   `spec.env.name` and `riskAccepted: true`). It holds no value. Scope, owner and mode are immutable (CEL).
+  Deprecated (#643): v1.3.0 named the repository `spec.project` and the scope `project`; both stay valid with the
+  same meaning until 2.0.0 (#648). Exactly one of `spec.repo` and `spec.project` is set (CEL); scope and field are
+  not paired, as `project` and `repo` mean the same.
   `identity`, `executor` and `ssh` need no stored value here (Workload Identity, `exec-*` Secrets, ADR 0007).
 - **Names:** the value of ProjectSecret `<n>` is the store key `agentdev-ps-<n>`; External Secrets Operator syncs it
   into the Secret `ps-<n>` (key `value`) in the agents namespace. The operator writes one `ExternalSecret ps-<n>` per

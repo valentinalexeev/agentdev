@@ -3339,6 +3339,12 @@ is in the secret store, never in the object.
 | `forge` | `gitea` (default) or `github`. A repository is the pair of forge and name: `acme/app` on Gitea is not `acme/app` on GitHub |
 | `mode` | `broker` (the broker adds the value to requests for `spec.broker.upstream`) or `env` (the agent can read the value, see below) |
 
+**Deprecated (#643):** v1.3.0 named the repository `spec.project` and the scope `project`. Both still work with the
+same meaning (exactly one of `spec.repo` and `spec.project` may be set) and are removed in 2.0.0 (#648). The operator
+marks such objects with the condition `Deprecated` and a Warning event, and the console shows them as deprecated. To
+switch, delete the ProjectSecret and add it again with `scope: repo` and `repo: owner/name` (the fields are
+immutable); the value in the store stays, so you need not set it again.
+
 Names: the value of the ProjectSecret `<n>` is the store key `agentdev-ps-<n>`. External Secrets Operator copies it
 into the Secret `ps-<n>` in the agents namespace. Agent pods do not mount `ps-*` Secrets.
 
