@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -529,7 +530,9 @@ func (s *server) mergeChecks(ctx context.Context, repo, sha string) ([]string, e
 			switch c.Conclusion {
 			case "success", "neutral", "skipped":
 				out = append(out, name+": "+c.Conclusion)
-				runs++
+				if c.Conclusion == "success" { // review of #641: skipped or neutral runs alone are no evidence
+					runs++
+				}
 			default:
 				return nil, refuseMerge("medium", "merge refused: check %s: %s", name, c.Conclusion)
 			}
@@ -564,11 +567,11 @@ func (s *server) mergeChecks(ctx context.Context, repo, sha string) ([]string, e
 	if st.Total > 0 && st.State != "success" {
 		return nil, waitFor("combined commit status is %s", st.State)
 	}
-	// #608: at least one check run on the head completed (with success, neutral or skipped: anything else was refused
-	// above). A head without check runs (CI not started, or no CI at all) is refused; a commit status alone does not
-	// count, as anyone with write access can set one.
+	// #608: at least one check run on the head completed with success (neutral and skipped runs pass but do not count,
+	// anything else was refused above). A head without such a run (CI not started, no CI at all, or every run skipped)
+	// is refused; a commit status alone does not count, as anyone with write access can set one.
 	if runs == 0 {
-		return nil, refuseMerge("medium", "merge refused: no completed check run on %s (a merge needs at least one)", sha[:12])
+		return nil, refuseMerge("medium", "merge refused: no successful check run on %s (a merge needs at least one)", sha[:12])
 	}
 	sort.Strings(out)
 	return out, nil
@@ -712,6 +715,16 @@ func (s *server) auditMerge(ctx context.Context, res *mergeResult) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// review of #641: the merge audit token (audience agentdev-merge-audit, only in this container) tells the API this
+	// is the sidecar, not the agent container on the same pod address; re-read on each call (the kubelet renews it)
+	if s.c.MergeAuditTokenFile != "" {
+		tok, err := os.ReadFile(s.c.MergeAuditTokenFile)
+		if err != nil || strings.TrimSpace(string(tok)) == "" {
+			s.logf("merge audit: no merge audit token (the stdout line stays)")
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+	}
 	resp, err := s.client.Do(req)
 	if err != nil {
 		s.logf("merge audit: API unavailable (the stdout line stays)")

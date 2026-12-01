@@ -12,7 +12,7 @@ components: [forge, api, operator, worker, ansible]
 A gated merge (`spec.merge.mode: gated`) now also needs a PR comment by a login of the new required field
 `spec.merge.reviewers` (at most 16, never the agent itself) whose body starts with exactly
 `Reviewer: OK at <full head sha>`. The sidecar reads the head from GitHub again before the merge call. A head without
-a completed check run is refused; a pending, failed or cancelled check still blocks. The API has the internal endpoint
+a successful check run is refused (skipped or neutral runs alone do not count); a pending, failed or cancelled check still blocks. The API has the internal endpoint
 `POST /internal/merges/<agent>`: each gated merge and each refusal is an `agent-merge` entry in the audit log
 (`GET /api/audit`). `agents[].merge` (`instance.yml`) and `kind_agents_merge` set `spec.merge` (#606). See `docs/admin.md`.
 
@@ -31,9 +31,15 @@ counts, the merge is refused with the reason. The operator and the playbook refu
 does not start without `MERGE_REVIEWERS`. A console chat pod drops `MERGE_REVIEWERS` with the other `MERGE_*`
 variables.
 
-Checks: before, a head with no check runs passed the sidecar's check step. Now at least one check run must be
-completed (success, neutral or skipped); a commit status alone does not count.
+Checks: before, a head with no check runs passed the sidecar's check step. Now at least one check run must have
+completed with success; skipped and neutral runs pass but do not count, and a commit status alone does not count.
 
-Audit: the new handler (`images/api/merges.go`) accepts a record only from a running pod of that agent and for one of
-its repositories, validates every field, and writes it through `audit()` (`result` `ok` or `denied`). The record is
-the sidecar's report; it never reaches a decision.
+Audit: the new handler (`images/api/merges.go`) needs the sidecar's merge audit token: a projected token of the
+agent's service account with audience `agentdev-merge-audit` (10 minutes), which the operator mounts only in the forge
+container of a gated agent (`MERGE_AUDIT_TOKEN_FILE`), never in the agent container; a console chat pod drops it. The
+API checks it with TokenReview (new ClusterRole `agentdev-api-tokenreview`: tokenreviews create only) and takes the
+agent from the token; no token, another audience (claude-proxy, credential-broker) or another agent's token is
+refused. It also accepts a record only from a running pod of that agent and for one of its repositories, validates
+every field, and writes it through `audit()` (`result` `ok` or `denied`) with `who.username` `agent:<name>`. The
+approver and reviewer are stored as `reportedApprover` and `reportedReviewer` (`source: forge-sidecar`), never in
+`who`. The record never reaches a decision.

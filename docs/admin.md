@@ -1988,7 +1988,7 @@ subscribe again.
 |---|---|
 | `GET /api/me` | the caller (`sub`, `preferred_username`, `email`) |
 | `GET /api/agents` | each agent: `name`, `repos`, `forge`, `phase` (`running`, `starting`, `stopped`, `paused`, `blocked`, `invalid`), replicas, `managed` (an Agent object exists; `false` for a StatefulSet from before the operator), `paused`, `maxConcurrent`, `scaleToZero` (#57), `securityEvents` (count, last 7 days, #70) |
-| `GET /api/audit` | audit trail of the write API (#91), newest first. Only `agentdev-admins` (403 for other users). Filters: `agent`, `result` (`ok`, `denied`, `invalid`, `error`, `unauthenticated`), `since`, `limit` (1..500, default 100), `cursor` as for security events. The action `permission` (#505) records a change of `spec.permission` of an Agent, with `before.permission` and `after.permission`. The action `agent-merge` (#608) records a gated merge of an agent's own PR (`result` `ok`) or its refusal (`denied`), with the approver in `who.forgeUser` and the reviewer, PR, head sha and reason in `request` |
+| `GET /api/audit` | audit trail of the write API (#91), newest first. Only `agentdev-admins` (403 for other users). Filters: `agent`, `result` (`ok`, `denied`, `invalid`, `error`, `unauthenticated`), `since`, `limit` (1..500, default 100), `cursor` as for security events. The action `permission` (#505) records a change of `spec.permission` of an Agent, with `before.permission` and `after.permission`. The action `agent-merge` (#608) records a gated merge of an agent's own PR (`result` `ok`) or its refusal (`denied`), with `who.username` `agent:<name>` (authenticated by the sidecar's merge audit token) and the PR, head sha, reason and the sidecar's `reportedApprover` and `reportedReviewer` in `request` |
 | `GET /api/agents/{name}` | one agent for the agent drawer (#344): the fields of `GET /api/agents`, plus `pods` (`name`, `phase`, `ready`, `restarts`, `started`, `reason`), `waitingOn` (items of kind `approval`, `usage-pause`, `paused`, `blocked` or `invalid`), `recentJobs` and `guide` (the harness guide that the operator writes). Only for `agentdev-admins` members: `permission` (#505), the permission mode `mode` (`dontAsk` or `auto`) and the classifier rules `autoMode` (`allow`, `softDeny`, `environment`). An `agentdev-admins` member sees every agent. Other users see only agents with a repository where they have write access. For other agents the API gives 404. |
 | `GET /api/platform` | the health of the platform for the Platform page (#344). Only `agentdev-admins` (403 for other users). It gives `version`, `checked` and `components`: `api`, `router`, `operator`, `claude-proxy`, `authentik`, `forge-token`, `egress-proxy` and `agent-pool`. Each has `status` (`ok`, `degraded`, `down`, `absent`, `unknown`), `detail` and a `command` to look deeper. It gives no Secret values. |
 | `GET /api/jobs` | the jobs for the Work board (#345), newest update first. A job is one issue handed to an agent and the PR of the agent for it. Fields: `id`, `agent`, `repo`, `forge`, `issue`, `pr`, `title` (untrusted text), `url`, `prUrl`, `phase` (`queued`, `build`, `review`, `done`), `outcome` (`merged` or `closed`, for `done`), `created`, `updated`, `closed`. Filters: `agent`, `repo`, `phase`, `scope`, `limit` (1..500, default 100), `cursor`. `unavailable` lists the repositories the forge did not answer for. The source is the forge, read with the API's read-only credential and kept for 90 s, plus the pending Approval objects (phase `build`). It never reads agent output, botboard or the worker state. After 90 s, the API sends the kept data at once and reads the forge again in the background (#519). Data older than 10 min is not sent: the request waits for the forge. The API reads at most 8 repositories at the same time. Same visibility as the agent drawer. |
@@ -2516,11 +2516,16 @@ Reviewer: OK at 0123456789abcdef0123456789abcdef01234567
 ```
 
 Audit: the sidecar prints an `AGENTDEV_AUDIT` line with `action: agent-merge` for each merge and each refusal, and
-sends it to the API's internal listener (`POST /internal/merges/<agent>`, #608). The API accepts it only from a
-running pod of that agent, for a repository of that agent, and writes an `agent-merge` entry in the audit log:
-`result` is `ok` for a merge and `denied` for a refusal, `who.forgeUser` is the approver, and `request` has the
-agent's repository, PR, head sha, base, reviewer, checks, merge commit, `result` (`merged` or `refused`) and the
-`reason`. To see the merges of an agent, do
+sends it to the API's internal listener (`POST /internal/merges/<agent>`, #608). The sidecar authenticates with a
+projected token of the agent's service account (audience `agentdev-merge-audit`, 10 minutes), which the operator
+mounts only in the forge container of a gated agent, never in the agent container or a chat pod. The API checks it
+with TokenReview (ClusterRole `agentdev-api-tokenreview`, tokenreviews create only), takes the agent from the token,
+and accepts the record only from a running pod of that agent, for a repository of that agent. It writes an
+`agent-merge` entry in the audit log: `result` is `ok` for a merge and `denied` for a refusal, `who.username` is
+`agent:<name>`, and `request` has the agent's repository, PR, head sha, base, checks, merge commit, `result`
+(`merged` or `refused`), the `reason`, and `reportedApprover` and `reportedReviewer` with `source: forge-sidecar`.
+The approver and reviewer are what the sidecar reported, not checked by the API: the PR's reviews and comments on
+the forge are the authoritative record. To see the merges of an agent, do
 `curl -H "Authorization: Bearer <token>" "https://<api host>/api/audit?agent=<name>"` (admin group). When the API is
 not available, the sidecar log line is the only record.
 

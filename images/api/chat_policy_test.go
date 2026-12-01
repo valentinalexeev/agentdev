@@ -606,6 +606,78 @@ func TestChatPodOfGatedAgentHasNoMerge(t *testing.T) {
 					t.Errorf("%s: chat pod container %s keeps %s", forge, c.Name, e.Name)
 				}
 			}
+			for _, m := range c.VolumeMounts {
+				if m.Name == "merge-audit-token" {
+					t.Errorf("%s: chat pod container %s mounts the merge audit token", forge, c.Name)
+				}
+			}
+		}
+		for _, v := range p.Volumes {
+			if v.Name == "merge-audit-token" {
+				t.Errorf("%s: chat pod keeps the merge audit token volume", forge)
+			}
+		}
+	}
+}
+
+// review of #641: the chat VAP admits no merge audit token (audience agentdev-merge-audit), in any container, and the
+// chat pod of a gated agent (whose agent pod has the token in forge) is admitted because chatPod drops it
+func TestChatJobPolicyMergeAuditToken(t *testing.T) {
+	pol := chatPolicy(t)
+	gated := func() corev1.PodTemplateSpec {
+		a := agentFixture(t, "github")
+		a.Spec.Volumes = append(a.Spec.Volumes, corev1.Volume{Name: "merge-audit-token", VolumeSource: corev1.VolumeSource{
+			Projected: &corev1.ProjectedVolumeSource{DefaultMode: ptr(int32(0o444)), Sources: []corev1.VolumeProjection{{
+				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: "agentdev-merge-audit", ExpirationSeconds: ptr(int64(600)), Path: "token"}}}}}})
+		for i := range a.Spec.Containers {
+			if a.Spec.Containers[i].Name == "forge" {
+				a.Spec.Containers[i].VolumeMounts = append(a.Spec.Containers[i].VolumeMounts,
+					corev1.VolumeMount{Name: "merge-audit-token", MountPath: "/var/run/secrets/agentdev/merge-audit", ReadOnly: true})
+				a.Spec.Containers[i].Env = append(a.Spec.Containers[i].Env,
+					corev1.EnvVar{Name: "MERGE_AUDIT_TOKEN_FILE", Value: "/var/run/secrets/agentdev/merge-audit/token"})
+			}
+		}
+		return a
+	}
+	k := &kubeChat{cfg: chatJobConfig{Namespace: "coding-agents", WorkerImage: testWorkerImage, IdleSeconds: 1800, MaxSeconds: 28800}}
+	sess := chatSession{ID: "chat-alice-0000abcd", Agent: "alice", Repo: "owner/repo", StartedBy: "wendy"}
+	j, err := k.jobFrom(gated(), sess, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := admit(t, pol, j); len(f) != 0 {
+		t.Fatalf("the gated agent's chat pod is refused: %v", f)
+	}
+	tokenVol := corev1.Volume{Name: "merge-audit-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+		Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+			Audience: "agentdev-merge-audit", ExpirationSeconds: ptr(int64(600)), Path: "token"}}}}}}
+	mount := corev1.VolumeMount{Name: "merge-audit-token", MountPath: "/var/run/secrets/agentdev/merge-audit"}
+	for name, mut := range map[string]func(p *corev1.PodSpec){
+		"merge-audit-token volume": func(p *corev1.PodSpec) { p.Volumes = append(p.Volumes, tokenVol) },
+		"merge-audit-token in forge": func(p *corev1.PodSpec) {
+			p.Volumes = append(p.Volumes, tokenVol)
+			c := containerNamed(*p, "forge")
+			c.VolumeMounts = append(c.VolumeMounts, mount)
+		},
+		"merge-audit-token in chat": func(p *corev1.PodSpec) {
+			p.Volumes = append(p.Volumes, tokenVol)
+			c := containerNamed(*p, "chat")
+			c.VolumeMounts = append(c.VolumeMounts, mount)
+		},
+		"merge audience under the proxy-token name": func(p *corev1.PodSpec) {
+			p.Volumes = append(p.Volumes, corev1.Volume{Name: "proxy-token", VolumeSource: tokenVol.VolumeSource})
+		},
+		"merge audience under the broker-token name": func(p *corev1.PodSpec) {
+			p.Volumes = append(p.Volumes, corev1.Volume{Name: "broker-token", VolumeSource: tokenVol.VolumeSource})
+		},
+	} {
+		j, err := k.jobFrom(gated(), sess, strings.Repeat("a", 64))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mut(&j.Spec.Template.Spec)
+		if f := admit(t, pol, j); len(f) == 0 {
+			t.Errorf("admitted: %s", name)
 		}
 	}
 }

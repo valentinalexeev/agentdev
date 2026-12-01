@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -136,6 +138,9 @@ func (f *mergeForge) handler(t *testing.T) http.Handler {
 				js(map[string]any{"merged": true, "sha": "2222222222222222222222222222222222222222"})
 			}
 		case r.Method == "POST" && p == "/internal/merges/alice":
+			if r.Header.Get("Authorization") != "Bearer merge-audit-token-of-alice" {
+				t.Errorf("merge audit without the merge audit token: %q", r.Header.Get("Authorization"))
+			}
 			b, _ := io.ReadAll(r.Body)
 			f.audits = append(f.audits, string(b))
 			w.WriteHeader(201)
@@ -152,6 +157,10 @@ func mergeServer(t *testing.T, f *mergeForge, mode string) (http.Handler, *bytes
 	t.Cleanup(srv.Close)
 	c, _ := ghConfig(t, srv.URL)
 	c.MergeMode, c.APIURL = mode, srv.URL
+	c.MergeAuditTokenFile = filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(c.MergeAuditTokenFile, []byte("merge-audit-token-of-alice\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// the agent's own logins are listed on purpose: their lines must still not count
 	c.MergeApprovers, c.MergeReviewers = []string{"Owner"}, []string{"Rev-bot", "carol", "owner-not"}
 	c.Protected = []string{".github/workflows/"}
@@ -267,10 +276,15 @@ func TestMergeRefusals(t *testing.T) {
 		"failing status": {func(f *mergeForge) {
 			f.statuses = []map[string]any{{"context": "ci/x", "state": "failure"}}
 		}, 403, "ci/x: failure", "merge-refused/medium"},
-		"no checks at all": {func(f *mergeForge) { f.runs = nil }, 403, "no completed check run", "merge-refused/medium"},
+		"no checks at all": {func(f *mergeForge) { f.runs = nil }, 403, "no successful check run", "merge-refused/medium"},
 		"only a commit status": {func(f *mergeForge) {
 			f.runs, f.statuses = nil, []map[string]any{{"context": "ci/x", "state": "success"}}
-		}, 403, "no completed check run", "merge-refused/medium"},
+		}, 403, "no successful check run", "merge-refused/medium"},
+		// review of #641: runs that were all skipped or neutral are no evidence that CI passed
+		"only skipped and neutral checks": {func(f *mergeForge) {
+			f.runs = []map[string]any{{"name": "ci", "status": "completed", "conclusion": "skipped"},
+				{"name": "lint", "status": "completed", "conclusion": "neutral"}}
+		}, 403, "no successful check run", "merge-refused/medium"},
 		"no reviewer line": {func(f *mergeForge) { f.comments = nil }, 403, "no comment starting with \"Reviewer: OK at " + mergeHead + "\"", "merge-refused/low"},
 		"stale reviewer line": {func(f *mergeForge) {
 			f.comments = []map[string]any{comment("rev-bot", "User", "Reviewer: OK at "+strings.Repeat("0", 40))}

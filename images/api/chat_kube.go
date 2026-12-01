@@ -57,7 +57,11 @@ var errNoAgentPod = &httpErr{409, "error", "the agent has no pod spec yet (the o
 // chat env vars the sidecar of a chat pod drops: router registration and wakes are the autonomous agent's, and so is
 // the gated merge (#578): without MERGE_MODE the sidecar of a chat pod has no POST /merge at all
 var chatSidecarDrop = map[string]bool{"WAKE_TOKEN": true, "REGISTER_TOKEN": true, "SELF_URL": true,
-	"MERGE_MODE": true, "MERGE_APPROVERS": true, "MERGE_REVIEWERS": true, "MERGE_METHOD": true}
+	"MERGE_MODE": true, "MERGE_APPROVERS": true, "MERGE_REVIEWERS": true, "MERGE_METHOD": true, "MERGE_AUDIT_TOKEN_FILE": true}
+
+// chatVolumeDrop: volumes of the agent pod a chat pod never gets. merge-audit-token (#608, review of #641) is the
+// sidecar's identity at POST /internal/merges; a chat pod never merges, and the chat VAP refuses the volume.
+var chatVolumeDrop = map[string]bool{"merge-audit-token": true}
 
 // chatPod turns the agent's pod template into the interactive session pod. Everything not named here is the agent's.
 func chatPod(agent corev1.PodTemplateSpec, s chatSession, tokenSHA256 string, idle int) (corev1.PodSpec, error) {
@@ -68,6 +72,23 @@ func chatPod(agent corev1.PodTemplateSpec, s chatSession, tokenSHA256 string, id
 		p.SecurityContext = &corev1.PodSecurityContext{}
 	}
 	p.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
+	vols := p.Volumes[:0]
+	for _, v := range p.Volumes {
+		if !chatVolumeDrop[v.Name] {
+			vols = append(vols, v)
+		}
+	}
+	p.Volumes = vols
+	for i := range p.Containers {
+		c := &p.Containers[i]
+		mounts := c.VolumeMounts[:0]
+		for _, m := range c.VolumeMounts {
+			if !chatVolumeDrop[m.Name] {
+				mounts = append(mounts, m)
+			}
+		}
+		c.VolumeMounts = mounts
+	}
 	// the agent's disk is the StatefulSet's claim "state": the session gets its own empty /state
 	hasState := false
 	for _, v := range p.Volumes {

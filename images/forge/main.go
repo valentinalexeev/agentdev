@@ -48,6 +48,8 @@ type Config struct {
 	MergeMode      string
 	MergeApprovers []string
 	MergeReviewers []string
+	// MERGE_AUDIT_TOKEN_FILE (review of #641): projected token for POST /internal/merges, only in this container
+	MergeAuditTokenFile string
 	// GitHub App (FORGE_KIND=github, #2): only in this container
 	GitHubAppID, GitHubInstallationID, GitHubAppKey string
 	RegisterEvery                                   time.Duration
@@ -92,7 +94,7 @@ func loadConfig() (*Config, error) {
 		GitHubAppKey: os.Getenv("GITHUB_APP_PRIVATE_KEY"),
 		// #425: the API's internal listener (the operator sets APPROVALS_URL on every agent pod)
 		APIURL:      getenv("API_INTERNAL_URL", os.Getenv("APPROVALS_URL")),
-		ChatSession: os.Getenv("CHAT_SESSION"),
+		ChatSession: os.Getenv("CHAT_SESSION"), MergeAuditTokenFile: os.Getenv("MERGE_AUDIT_TOKEN_FILE"),
 	}
 	if c.ChatSession != "" && !chatSessionRe.MatchString(c.ChatSession) {
 		return nil, fmt.Errorf("CHAT_SESSION: %q is not a chat session id", c.ChatSession)
