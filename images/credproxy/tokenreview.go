@@ -29,10 +29,10 @@ import (
 const (
 	proxyAudience  = "claude-proxy"
 	brokerAudience = "credential-broker" // #202: the broker's own audience, so a claude-proxy token is refused there
-	posCacheMax   = 5 * time.Minute
-	negCacheTTL   = 10 * time.Second
-	cacheMaxSize  = 1024
-	saDir         = "/var/run/secrets/kubernetes.io/serviceaccount"
+	posCacheMax    = 5 * time.Minute
+	negCacheTTL    = 10 * time.Second
+	cacheMaxSize   = 1024
+	saDir          = "/var/run/secrets/kubernetes.io/serviceaccount"
 )
 
 // Auth modes (CLAUDE_PROXY_AUTH): key = HMAC agent key only (before #352), token = TokenReview only, both = either.
