@@ -59,6 +59,10 @@ type Defaults struct {
 	// drain before replace (#174): grace period of an agent pod in seconds (default 300) and the longest wait for
 	// running jobs before an outdated pod is replaced anyway, in minutes (default 60)
 	GraceSeconds, DrainMaxMinutes string
+	// scoped secrets (#202): ProjectSecrets apply to agents (SECRETS_STORE set); BrokerURL is the credential broker
+	// agents call (AGENTDEV_BROKER_URL), empty = no broker
+	Secrets   bool
+	BrokerURL string
 	// custom toolchains of the deployment (#598): TOOLCHAINS, checked against SETUP_EGRESS_HOSTS (toolchain_custom.go)
 	Toolchains map[string]*customToolchain
 }
@@ -201,13 +205,17 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		targets, err = r.sshTargets(ctx)
 	}
 	if err == nil {
-		err = r.writeGuide(ctx, a.Namespace, a.Name, r.guideText(&a, execs, targets))
+		err = r.writeGuide(ctx, a.Namespace, a.Name, r.guideText(&a, execs, targets)+r.secretsGuide(ctx, &a))
 	}
 	if err != nil {
 		l.Error(err, "harness guide not written, will retry", "agent", a.Name)
 		guideRetry = true
 	}
 
+	psecs, err := r.secretsFor(ctx, &a)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if wait, err := r.relayout(ctx, &a); err != nil || wait {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
 	}
@@ -228,7 +236,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		creating := sts.ResourceVersion == "" // not yet in the API server
 		current := sts.Spec.Replicas          // what the router or a previous reconcile set
 		wasPaused := sts.Annotations["agentdev/paused"] == "true"
-		r.render(&a, sts)
+		r.render(&a, sts, psecs...)
 		if a.Spec.Paused {
 			sts.Annotations["agentdev/paused"] = "true"
 		} else {
@@ -252,6 +260,12 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	if op != controllerutil.OperationResultNone {
 		l.Info("statefulset "+string(op), "agent", a.Name)
+	}
+
+	for i := range sts.Spec.Template.Spec.Containers {
+		if c := &sts.Spec.Template.Spec.Containers[i]; c.Name == "agent" && len(psecs) > 0 {
+			r.reportShadowed(ctx, &a, psecs, c)
+		}
 	}
 
 	// drain before replace (#174): an outdated pod is replaced by the operator once its jobs ended (OnDelete)
@@ -434,6 +448,10 @@ func (r *AgentReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// an SSHTarget that becomes Ready (or not) changes the checks in the guide
 			b = b.Watches(&v1.SSHTarget{}, handler.EnqueueRequestsFromMapFunc(r.agentsOfSSHTarget))
 		}
+	}
+	if r.D.Secrets {
+		// a ProjectSecret in mode env changes the pod of the agents it applies to (#202)
+		b = b.Watches(&v1.ProjectSecret{}, handler.EnqueueRequestsFromMapFunc(r.agentsOfSecret))
 	}
 	return b.Named("agent").Complete(r)
 }
