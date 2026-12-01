@@ -6,6 +6,7 @@ status: done
 breaking: false
 title: The terraform preset allows terraform init only with -backend=false
 components: [operator]
+pr: 646
 ---
 ## Summary
 
