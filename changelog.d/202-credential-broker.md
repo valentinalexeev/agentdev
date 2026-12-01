@@ -26,7 +26,7 @@ Write-only API (`/api/secrets`) and a **Secrets** page. kind: `kind.yml --tags s
 - The broker has `tokenreviews create` only and no signing key. The chat Job policy admits the `broker-token`
   projection only with audience `credential-broker`, 600 s, path `token`, and only in the chat container.
 - The broker checks the scope (project or agent, matched with the forge and the agent's repository) on each request,
-  removes the agent's credential headers, redacts the value from response bodies (also binary), headers,
+  removes the agent's credential headers, redacts the value (of any length) from response bodies (also binary), headers,
   trailers (also trailer names) and 1xx informational responses, refuses encodings it did not ask for and dials public addresses only.
 - Reserved variable names for mode `env` cover every rendered variable and loader and trust hooks; one expression is
   shared by the API and the CRD (`TestReservedEnvMatchesCRD`). The operator drops a shadowing secret and records

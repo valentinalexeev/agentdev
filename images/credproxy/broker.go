@@ -299,7 +299,7 @@ func rewriteBody(resp *http.Response, upstream, self, value string) error {
 	}
 	resp.Body.Close()
 	body = bytes.ReplaceAll(body, []byte(upstream), []byte(self))
-	if len(value) >= 8 {
+	if value != "" { // any length: a short value is still a credential (code scanning, #635)
 		body = bytes.ReplaceAll(body, []byte(value), []byte("[redacted]"))
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -312,7 +312,7 @@ func rewriteBody(resp *http.Response, upstream, self, value string) error {
 // credential in Location, WWW-Authenticate or any other header never returns it to the agent (review of #272). A
 // header whose name holds the value is dropped (names are canonicalised, so the match ignores case).
 func redactHeader(h http.Header, value string) {
-	if len(value) < 8 {
+	if value == "" {
 		return
 	}
 	for k, vs := range h {
@@ -348,7 +348,7 @@ var errUnsolicitedEncoding = errors.New("upstream sent an encoded body the broke
 // It holds back len(value)-1 bytes between reads, so a value split across two reads is still found; the length of
 // the body changes, so Content-Length must not be trusted by the caller (ReverseProxy streams it chunked).
 func redactStream(rc io.ReadCloser, value string) io.ReadCloser {
-	if len(value) < 8 {
+	if value == "" {
 		return rc
 	}
 	return &redactor{rc: rc, v: []byte(value)}

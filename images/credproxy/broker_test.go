@@ -228,6 +228,51 @@ func TestBrokerRedactsBinaryAndRefusesEncoded(t *testing.T) {
 	}
 }
 
+// Code scanning on #635: a value shorter than 8 bytes (the API sets no minimum for mode broker) is redacted too, in
+// headers, trailers, text bodies and streamed bodies.
+func TestBrokerRedactsShortValue(t *testing.T) {
+	f := newBrokerFixture(t)
+	os.WriteFile(filepath.Join(f.dir, "values", "npm"), []byte("Zq7\n"), 0o600)
+	alice := "Bearer " + brokerTok("alice")
+	for _, ct := range []string{"application/json", "application/octet-stream"} {
+		f.resp = func(w http.ResponseWriter, r *http.Request) {
+			v := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			w.Header().Set("Trailer", "X-Echo-Trailer")
+			w.Header().Set("Location", "https://elsewhere.example/?t="+v)
+			w.Header().Set("X-"+v, "name")
+			w.Header().Set("Content-Type", ct)
+			io.WriteString(w, `{"echo":"`+v+`"}`)
+			w.Header().Set("X-Echo-Trailer", v)
+		}
+		req, _ := http.NewRequest(http.MethodGet, f.srv.URL+"/s/npm/short", nil)
+		req.Header.Set("Authorization", alice)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if f.got.Header.Get("Authorization") != "Bearer Zq7" {
+			t.Fatalf("%s: upstream got %q", ct, f.got.Header.Get("Authorization"))
+		}
+		if string(b) != `{"echo":"[redacted]"}` {
+			t.Errorf("%s: body %q", ct, b)
+		}
+		for what, h := range map[string]http.Header{"header": resp.Header, "trailer": resp.Trailer} {
+			for k, vs := range h {
+				if strings.Contains(strings.ToLower(k), "zq7") || strings.Contains(strings.Join(vs, " "), "Zq7") {
+					t.Errorf("%s: %s leaks the value: %s: %v", ct, what, k, vs)
+				}
+			}
+		}
+		// a rewritten text body gets a Content-Length and no trailers; a streamed one keeps them
+		streamed := ct == "application/octet-stream"
+		if resp.Header.Get("Location") != "https://elsewhere.example/?t=[redacted]" || streamed && resp.Trailer.Get("X-Echo-Trailer") != "[redacted]" {
+			t.Errorf("%s: not redacted: %v %v", ct, resp.Header, resp.Trailer)
+		}
+	}
+}
+
 // Review of #272 (code scanning): an upstream that echoes the credential in a response header or trailer never
 // returns the value to the agent.
 func TestBrokerRedactsHeaders(t *testing.T) {
