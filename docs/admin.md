@@ -2851,7 +2851,9 @@ agent contains them.
 
 NOTE: The playbook refuses a host with a wildcard (`*`), an IP address, a port or a path, and, while the credential
 proxy is on, a host that covers the Claude API (`claude_proxy_upstream_host`, `api.anthropic.com` by default; the
-operator gets it as `CLAUDE_UPSTREAM_HOST` and drops such a host too). Kind applies the same checks to
+operator gets it as `CLAUDE_UPSTREAM_HOST` and drops such a host too). While the registry cache is on (`registry_proxy`), it also refuses a host that
+covers one of the public registries the cache replaces (`registry_proxy_upstream_hosts`; the operator gets them as
+`REGISTRY_UPSTREAM_HOSTS` and drops such a host too), so an agent cannot go around the cache. Kind applies the same checks to
 `kind_agents_agent_hosts`, including the limit of 64 hosts per agent. Use the form `example.com` or `.example.com`.
 
 NOTE: A console chat session of the agent uses the list of the agent.

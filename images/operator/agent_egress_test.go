@@ -246,6 +246,36 @@ func TestAgentEgressNeverWidens(t *testing.T) {
 	}
 }
 
+// #625: with the registry cache on, own hosts never reopen a public registry the cache replaces; with it off they may.
+func TestAgentEgressRegistryUpstreams(t *testing.T) {
+	r, c := setup(t, agent("alice", withHosts("pypi.org", ".golang.org", ".org", "example.com", "pypi.example.org")),
+		agent("eve", withHosts("registry.npmjs.org")))
+	r.D.EgressProxy = agentProxy
+	r.D.RegistryProxy = "cluster"
+	r.D.RegistryUpstreamHosts = "registry.npmjs.org pypi.org files.pythonhosted.org proxy.golang.org sum.golang.org"
+	for _, n := range []string{"alice", "eve"} {
+		reconcile(t, r, n)
+	}
+	s := agentEgressSecretOf(t, c)
+	acl := string(s.Data[agentEgressACL])
+	if !strings.Contains(acl, "acl agent_alice_hosts dstdomain -n example.com pypi.example.org\n") {
+		t.Errorf("alice's rule reopens a registry:\n%s", acl)
+	}
+	if _, ok := s.Data["key-eve"]; ok || strings.Contains(acl, "eve") {
+		t.Errorf("eve (registry only) got a key or rule:\n%s", acl)
+	}
+	r.D.RegistryProxy = "artifact_registry"
+	if hs := r.agentEgressHosts(agent("x", withHosts(".pythonhosted.org", "example.com"))); len(hs) != 1 || hs[0] != "example.com" {
+		t.Errorf("artifact_registry: %v", hs)
+	}
+	for _, off := range []string{"off", ""} {
+		r.D.RegistryProxy = off
+		if hs := r.agentEgressHosts(agent("x", withHosts("pypi.org"))); len(hs) != 1 {
+			t.Errorf("cache %q: %v", off, hs)
+		}
+	}
+}
+
 // #599: only Squid dstdomain names reach acl.conf: no wildcard, IP, port, path, space, newline or Squid syntax.
 func TestAgentEgressHostValidation(t *testing.T) {
 	r := &AgentReconciler{D: Defaults{EgressProxy: agentProxy}}

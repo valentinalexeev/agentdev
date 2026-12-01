@@ -4,6 +4,8 @@
 - name: Agents' own egress hosts (#599)
   hosts: localhost
   gather_facts: false
+  vars:
+    registry_proxy_upstream_hosts: [registry.npmjs.org, pypi.org, files.pythonhosted.org, proxy.golang.org, sum.golang.org]
   tasks:
     - name: Valid settings pass
       ansible.builtin.include_tasks: ../tasks/agent_egress_checks.yml
@@ -18,6 +20,29 @@
       vars:
         claude_proxy: false
         agents: [{name: alice, repos: o/a, egress_hosts: [api.anthropic.com]}]
+
+    - name: A registry host is allowed as an own host while the registry cache is off (#625)
+      ansible.builtin.include_tasks: ../tasks/agent_egress_checks.yml
+      vars:
+        agents: [{name: alice, repos: o/a, egress_hosts: [pypi.org, .golang.org]}]
+
+    - name: With the registry cache on, an own host that covers no registry passes (#625)
+      ansible.builtin.include_tasks: ../tasks/agent_egress_checks.yml
+      vars:
+        registry_proxy: cluster
+        agents: [{name: alice, repos: o/a, egress_hosts: [example.org, .example.com, pypi.example.org]}]
+
+    - name: With the registry cache on, refuse own hosts that cover a public registry (#625)
+      ansible.builtin.include_tasks: includes/agent_egress_refused.yml
+      vars:
+        registry_proxy: cluster
+      loop:
+        - [{name: a, egress_hosts: [pypi.org]}]
+        - [{name: a, egress_hosts: [.pythonhosted.org]}]
+        - [{name: a, egress_hosts: [.golang.org]}]
+        - [{name: a, egress_hosts: [.org]}]
+        - [{name: a, egress_hosts: [registry.npmjs.org]}]
+      loop_control: {loop_var: bad_agents}
 
     - name: Refuse invalid settings
       ansible.builtin.include_tasks: includes/agent_egress_refused.yml
