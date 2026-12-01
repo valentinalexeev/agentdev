@@ -181,6 +181,9 @@ Asked in the issues with `needs-decision`; all answered "as proposed" on 2026-11
 4. Registry cache on GKE: **Artifact Registry remote repositories**; in-cluster caches as the fallback (#203).
 5. Non-GCE servers: **step-ca** (#204, ADR 0007).
 6. Ansible PR stage: **no server credentials** on PR heads (#204).
+7. Broker authentication (decision A, recorded on PR #272 on 2026-11-30): the credential broker authenticates an
+   agent by a **projected service-account token** (audience `credential-broker`, 600 s) checked with TokenReview,
+   not by a per-agent HMAC key. The broker holds no signing key (R128, #202).
 
 ## Implementation of D1 (#202)
 

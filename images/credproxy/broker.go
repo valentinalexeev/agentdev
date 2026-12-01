@@ -12,8 +12,8 @@ package main
 // without a restart.
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -55,7 +55,7 @@ var strippedHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie",
 const maxRewrite = 32 << 20
 
 type broker struct {
-	reviewer  interface {
+	reviewer interface {
 		verify(ctx context.Context, tok string) string
 	} // TokenReview of the agent's projected token, audience credential-broker (#202)
 	routes    string // routes file
@@ -213,7 +213,14 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pr.Out.Header.Set(header, headerValue(rt.Scheme, value))
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			return rewriteBody(resp, strings.TrimRight(rt.Upstream, "/"), self, value)
+			if err := rewriteBody(resp, strings.TrimRight(rt.Upstream, "/"), self, value); err != nil {
+				return err
+			}
+			// ReverseProxy announces the declared trailer names (keys of resp.Trailer) before the body: a name that holds
+			// the value is dropped now, the values are redacted at EOF (review of #635)
+			redactHeader(resp.Trailer, value)
+			resp.Body = &trailerRedactor{ReadCloser: resp.Body, resp: resp, value: value}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			log.Printf("broker %s: upstream error: %v", name, err)
@@ -223,8 +230,25 @@ func (b *broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			b.fail(w, http.StatusBadGateway, "upstream not reachable")
 		},
 	}
-	p.ServeHTTP(w, r)
+	p.ServeHTTP(&informationalRedactor{ResponseWriter: w, value: value}, r)
 }
+
+// informationalRedactor redacts the headers of 1xx responses (103 Early Hints): ReverseProxy forwards them from its
+// Got1xxResponse trace through WriteHeader, and ModifyResponse never sees them (review of #635).
+type informationalRedactor struct {
+	http.ResponseWriter
+	value string
+}
+
+func (w *informationalRedactor) WriteHeader(code int) {
+	if code < 200 {
+		redactHeader(w.Header(), w.value)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.ResponseController reach Flush and Hijack of the server's ResponseWriter.
+func (w *informationalRedactor) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // noteUse prints one broker-use event per agent, secret and hour (ADR 0003 D1: every use is a SecurityEvent, without
 // flooding the list with one event per package download).
@@ -250,6 +274,7 @@ func rewriteBody(resp *http.Response, upstream, self, value string) error {
 	if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, upstream) {
 		resp.Header.Set("Location", self+strings.TrimPrefix(loc, upstream))
 	}
+	redactHeader(resp.Header, value)
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 		// the broker strips Accept-Encoding (and Go's transport decodes the gzip it asked for itself): an encoded body
 		// was not requested, and a value inside it could not be redacted (review of #272)
@@ -274,7 +299,7 @@ func rewriteBody(resp *http.Response, upstream, self, value string) error {
 	}
 	resp.Body.Close()
 	body = bytes.ReplaceAll(body, []byte(upstream), []byte(self))
-	if len(value) >= 8 {
+	if value != "" { // any length: a short value is still a credential (code scanning, #635)
 		body = bytes.ReplaceAll(body, []byte(value), []byte("[redacted]"))
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -283,13 +308,47 @@ func rewriteBody(resp *http.Response, upstream, self, value string) error {
 	return nil
 }
 
+// redactHeader replaces the value in every response header and trailer, as in the body: an upstream that echoes the
+// credential in Location, WWW-Authenticate or any other header never returns it to the agent (review of #272). A
+// header whose name holds the value is dropped (names are canonicalised, so the match ignores case).
+func redactHeader(h http.Header, value string) {
+	if value == "" {
+		return
+	}
+	for k, vs := range h {
+		if strings.Contains(strings.ToLower(k), strings.ToLower(value)) {
+			delete(h, k)
+			continue
+		}
+		for i, v := range vs {
+			vs[i] = strings.ReplaceAll(v, value, "[redacted]")
+		}
+	}
+}
+
+// trailerRedactor redacts the response trailers when the body ends: the transport fills resp.Trailer only at EOF, and
+// ReverseProxy copies it to the agent after the body.
+type trailerRedactor struct {
+	io.ReadCloser
+	resp  *http.Response
+	value string
+}
+
+func (r *trailerRedactor) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err == io.EOF {
+		redactHeader(r.resp.Trailer, r.value)
+	}
+	return n, err
+}
+
 var errUnsolicitedEncoding = errors.New("upstream sent an encoded body the broker did not ask for")
 
 // redactStream replaces the value in a body that is not rewritten as a whole (binary, or larger than maxRewrite).
 // It holds back len(value)-1 bytes between reads, so a value split across two reads is still found; the length of
 // the body changes, so Content-Length must not be trusted by the caller (ReverseProxy streams it chunked).
 func redactStream(rc io.ReadCloser, value string) io.ReadCloser {
-	if len(value) < 8 {
+	if value == "" {
 		return rc
 	}
 	return &redactor{rc: rc, v: []byte(value)}
