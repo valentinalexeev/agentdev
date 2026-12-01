@@ -20,8 +20,9 @@ event. See `docs/admin.md`, "Gated merge of the agent's own PRs".
 
 1. Nothing to do to keep the old behaviour: agents without `spec.merge` (or with `mode: off`) render the same pod.
 2. To turn it on for one agent, apply the new CRD (part of the release manifests), then set
-   `spec.merge: {mode: gated, approvers: [<owner login>]}` on that `Agent`. `approvers` is required with `gated`;
-   without it the operator marks the agent `invalid`.
+   `spec.merge: {mode: gated, approvers: [<owner login>], reviewers: [<reviewer login>]}` on that `Agent`. `approvers`
+   and `reviewers` (#608) are required with `gated`;
+   without them the operator marks the agent `invalid`.
    The repository must allow merge commits.
 3. Keep branch protection on the default branch (required owner review, dismiss stale approvals, required checks).
    The sidecar checks the same facts itself, but the forge's rules stay the last gate.

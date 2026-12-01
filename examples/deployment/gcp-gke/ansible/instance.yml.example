@@ -16,6 +16,10 @@ agents:
   # an agent that must always run: - {name: bob, user: bob, repos: my-org/my-repo, scale_to_zero: false}
   # hosts only this agent may reach (agentdev #599), besides egress_hosts and egress_extra_hosts:
   # - {name: carol, user: carol, repos: my-org/my-repo, egress_hosts: [objects.githubusercontent.com]}
+  # an agent that merges its own PR after an owner approved the head and an independent reviewer commented
+  # "Reviewer: OK at <head sha>" (agentdev #606, #608, GitHub only; docs/admin.md "Gated merge"):
+  # - {name: erin, user: erin, repos: my-org/my-repo, merge: {mode: gated, approvers: [owner-login],
+  #     reviewers: [reviewer-login]}}
   # an agent with a custom toolchain (agentdev #598): - {name: carol, user: carol, repos: my-org/my-repo,
   #   toolchain: {custom: [shell-tools]}}
   # an agent on Spot VMs with more retries and resource samples (agentdev #593, #588, #616): - {name: dave, user: dave,

@@ -93,6 +93,10 @@
              | selectattr('resources', 'contains', 'secrets') | list)
             == [{'apiGroups': [''], 'resources': ['secrets'], 'resourceNames': ['agentdev-api-vapid'], 'verbs': ['get']}]
           - env.NOTIFY_CHANNELS == ''   # #347: off by default
+          # review of #641: the API checks the merge audit token with TokenReview; tokenreviews create, nothing else
+          - >-
+            (api_docs | selectattr('kind', 'equalto', 'ClusterRole') | selectattr('metadata.name', 'equalto', 'agentdev-api-tokenreview')
+             | first).rules == [{'apiGroups': ['authentication.k8s.io'], 'resources': ['tokenreviews'], 'verbs': ['create']}]
           - (api_docs | to_json) is not search('\$\{')
 
     - name: A missing value fails the render and names the placeholder

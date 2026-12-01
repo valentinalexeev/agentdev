@@ -40,6 +40,20 @@ metadata: {name: agentdev-api-read, namespace: ${AGENTS_NS}}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agentdev-api-read}
 subjects: [{kind: ServiceAccount, name: agentdev-api, namespace: ${PLATFORM_NS}}]
 ---
+# POST /internal/merges (#608, review of #641): the forge sidecar of a gated agent sends a projected token (audience
+# agentdev-merge-audit, forge container only); the API checks it with TokenReview. tokenreviews create only (narrower
+# than system:auth-delegator, which also gives subjectaccessreviews)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: agentdev-api-tokenreview}
+rules: [{apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: agentdev-api-tokenreview}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: agentdev-api-tokenreview}
+subjects: [{kind: ServiceAccount, name: agentdev-api, namespace: ${PLATFORM_NS}}]
+---
 # GET /api/platform (#344): readiness of the operator and authentik, by name; no Secrets, no other objects
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
