@@ -70,8 +70,10 @@ func TestEgressManifest(t *testing.T) {
 		"169.254.0.0/16", "::ffff:0:0/96", "64:ff9b::/96",
 		"http_access deny all\n",
 		// #499: setup hosts only with the toolchain init container's credential
-		"acl setup_hosts dstdomain -n dl.google.com static.rust-lang.org\n",
-		"http_access allow setup_hosts setup_client\nhttp_access deny setup_hosts\n",
+		"acl setup_hosts dstdomain -n awscli.amazonaws.com dl.google.com releases.hashicorp.com static.rust-lang.org\n",
+		// #598: the setup client first, so a custom toolchain can download from a forge host (github.com); the agent
+		// container, without either credential, is still refused both
+		"http_access allow setup_hosts setup_client\nhttp_access allow forge_hosts forge_client\nhttp_access deny forge_hosts\nhttp_access deny setup_hosts\n",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("squid.conf lacks %q", want)
@@ -82,7 +84,8 @@ func TestEgressManifest(t *testing.T) {
 	if strings.Index(conf, "http_access deny setup_hosts") > strings.Index(conf, "http_access allow allowed") {
 		t.Error("setup hosts are not denied before the general allow")
 	}
-	for _, f := range []string{"../../config.env", "../../infra/ansible/group_vars/all.yml", "../../infra/ansible/roles/kind_agents/defaults/main.yml"} {
+	for _, f := range []string{"../../config.env", "../../infra/ansible/group_vars/all.yml", "../../infra/ansible/roles/kind_agents/defaults/main.yml",
+		"../../infra/ansible/kind.yml", "../../infra/ansible/roles/operator/defaults/main.yml"} { // #598: the operator checks custom hosts against it
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
@@ -92,6 +95,16 @@ func TestEgressManifest(t *testing.T) {
 				t.Errorf("%s: setup egress hosts lack %s (images/operator/toolchain.go catalogue)", f, h)
 			}
 		}
+	}
+	// #599: the agents' own rules come after the forge and setup denies (they never open those hosts) and before the
+	// general allow; the proxy reads the operator's include from /tmp and has a pid file for -k reconfigure
+	inc := strings.Index(conf, "include /tmp/agent-acl.conf\n")
+	if inc < strings.Index(conf, "http_access deny forge_hosts") || inc < strings.Index(conf, "http_access deny setup_hosts") ||
+		inc > strings.Index(conf, "http_access allow allowed") {
+		t.Errorf("squid.conf: the agent include is not between the forge and setup denies and the general allow")
+	}
+	if !strings.Contains(conf, "pid_filename /tmp/squid.pid\n") {
+		t.Error("squid.conf has no pid file (-k reconfigure)")
 	}
 	// deny rules come before the allow rule (Squid uses the first match)
 	if strings.Index(conf, "http_access allow allowed") < strings.Index(conf, "http_access deny private_dst") {

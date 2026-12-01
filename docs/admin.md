@@ -75,7 +75,7 @@ Each field has one owner:
 
 | Field | Owner |
 |---|---|
-| `spec.repo`, `spec.forge`, `spec.claudeSecret`, `spec.maxConcurrent`, `spec.maxTurns`, `spec.model`, `spec.effort`, `spec.permission`, `spec.tools`, `spec.toolchain`, `spec.scaleToZero` | Git (Flux) |
+| `spec.repo`, `spec.forge`, `spec.claudeSecret`, `spec.maxConcurrent`, `spec.maxTurns`, `spec.model`, `spec.effort`, `spec.permission`, `spec.tools`, `spec.toolchain`, `spec.retries`, `spec.diagnostics`, `spec.scaleToZero` | Git (Flux) |
 | `spec.paused` | the API (field manager `agentdev-api`) and the security pause (field manager `agentdev-operator`) |
 | replicas of the StatefulSet | the router. The StatefulSets are not in Git. |
 | `status` | the operator |
@@ -241,6 +241,50 @@ after the retention removed the old entries, or after a restart of an API withou
 NOTE: The `AGENTDEV_AUDIT` line in the container log has only the mode, the number of rules of each list and a
 sha256 of the rules, not the rule text. The full rules are only in the audit log of the API (`agentdev-admins`).
 
+### Set the model and effort of an agent
+
+The model and the effort level decide how Claude Code does the work of an agent (#564, #570). The model also decides
+how fast the agent uses its budget: `claude-proxy` counts the units with the multiplier of the model (see "Cost
+units"). Each agent has its own values. Its chat sessions start with the same values.
+
+- Model: an alias (`opus`, `sonnet`, `haiku`, `fable`) or a full name of one of these families, for example
+  `claude-sonnet-5-5`, optionally with the suffix `[1m]`. At most 80 characters.
+- Effort: `low`, `medium`, `high`, `xhigh` or `max`.
+- Not set: the default of Claude Code, as before.
+
+1. On `kind`: set `kind_agents_model` and `kind_agents_effort` (all agents).
+   On GKE: set `claude_model` and `claude_effort` (all agents), or `agents[].model` and `agents[].effort` (one agent).
+   In Git mode: set `spec.model` and `spec.effort` in the `Agent` manifest.
+2. Deploy again.
+
+NOTE: The CRD and the operator refuse a model outside these families or an unknown effort. The agent then has the
+phase `invalid`. Thus a typing error or another vendor's model name cannot make the agent count at the highest
+multiplier, and no value can become a flag of `claude`. On `kind` and GKE, the Ansible run stops before it
+applies anything when a model or an effort breaks these rules.
+
+Each change of `spec.model` or `spec.effort` makes one entry in the audit log: action `model`, with the old and the
+new values in `before.claude` and `after.claude`. The console shows the values in the agent drawer, and the API
+returns them in `GET /api/agents` (`model`, `effort`).
+
+#### Model and effort of a chat session
+
+A chat session starts with the agent's values. A person with write access can choose other values on **Start
+session**, or in the **Model** menu of the session header while the session runs. The choices are the agent's own
+values and the instance allow-list:
+
+| Setting (`api.chat`) | API variable | Default | Meaning |
+|---|---|---|---|
+| `models` | `CHAT_MODELS` | `[]` | Extra models, same rules as `spec.model`, for example `[sonnet, haiku]`. |
+| `efforts` | `CHAT_EFFORTS` | `[]` | Extra effort levels, for example `[low, high]`. |
+
+With empty lists a person can only keep the agent's values. The API refuses every other value (HTTP 400), and
+refuses to start when a list entry breaks the rules. The menus show the `claude-proxy` multiplier of each model, for
+example `1.67× units`, so a person sees which model uses the budget faster. The session's usage counts for the
+agent's budget with the multiplier of the model in use.
+
+Each change is an audit entry `chat-settings` with the person. The transcript shows a note when Claude applies or
+refuses the change. API: `POST /api/sessions/{id}/settings` with `{"model": "...", "effort": "..."}`.
+
 ### Allow extra tools for an agent
 
 The allow-list of the worker has the tools that all agents can use without a question (#496). You can add tools to
@@ -274,6 +318,8 @@ installs it before the agent starts, and the agent can use it but not change it.
 
 - The presets and their versions are in the operator (`images/operator/toolchain.go`). Each download has a pinned
   SHA-256. A new version is an agentdev release.
+- A deployment can also define its own custom toolchains in the instance config, without an agentdev release
+  (#598). See "Give an agent a custom toolchain".
 - The init container `toolchain` installs the toolchain into `/state/toolchain` on the agent volume. The agent
   container mounts that directory read-only, and gets it on its search path.
 - A wake only checks the installed files. A change of the toolchain, of the worker image or of the refresh period
@@ -284,6 +330,20 @@ installs it before the agent starts, and the agent can use it but not change it.
 |--------|----------|----------------|-------------------|
 | `go` | 1.27.4, 1.26.11 | `dl.google.com` | `GOTOOLCHAIN=local`, `GOPATH` and `GOMODCACHE` under `/state/cache/go` |
 | `rust` | 1.100.0 (rustup, profile minimal) | `static.rust-lang.org` | `RUSTUP_HOME` read-only, `CARGO_HOME=/state/cache/cargo` |
+| `terraform` (#565) | 1.17.2 | `releases.hashicorp.com` | `TF_PLUGIN_CACHE_DIR=/state/cache/terraform/plugins`, `CHECKPOINT_DISABLE=1`, `TF_IN_AUTOMATION=1` |
+| `gcloud` (#565) | 594.0.1 (with its bundled Python) | `dl.google.com` | `CLOUDSDK_CONFIG=/state/cache/gcloud`, prompts and update checks off |
+| `awsCli` (#565) | 2.42.7 (v2 only) | `awscli.amazonaws.com` | `AWS_PAGER` empty, `AWS_CLI_AUTO_PROMPT=off` |
+
+The infrastructure presets (#565) give an agent the command, not cloud access. They add no credentials and no agent
+egress host: the download hosts are setup egress hosts, for the init container only. For `terraform init`, add the
+provider hosts (for example `registry.terraform.io`, `releases.hashicorp.com`) to the agent's own hosts
+(`spec.egressHosts`, #599) if the agent needs them. The allow-list gets only `terraform fmt`, `validate`, `init` and
+`version`, `gcloud version` and `aws --version`. Plan and apply belong in an executor (ADR 0010 D5).
+
+How the checksums were pinned. terraform: HashiCorp's `SHA256SUMS`, with its signature checked against the key
+`C874 011F 0AB4 0511 0D02 1055 3436 5D94 72D7 468F`. gcloud: Google's published SHA-256 of the same archive content,
+computed again. AWS CLI: the `.sig` of each zip checked against the AWS CLI key
+`FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C`, then the SHA-256 computed. A new version follows the same steps.
 
 1. On `kind`: set `kind_agents_toolchain` for the agent, for example `{alice: {presets: {go: "1.27.4"}}}`.
    On GKE: set `agents[].toolchain` for the agent, for example `{presets: {go: "1.27.4", rust: "1.100.0"}}`.
@@ -302,6 +362,9 @@ installs it before the agent starts, and the agent can use it but not change it.
 |-----------|----------------|-------------------------|--------|
 | Go | about 250 MB | 1 to 3 GB | 10 GiB is enough |
 | Rust | about 550 MB | 2 to 6 GB (`CARGO_HOME`, `target/`) | 20 GiB or more |
+| terraform | about 100 MB | providers in `TF_PLUGIN_CACHE_DIR`, 100 MB or more each | 10 GiB is enough |
+| gcloud | about 500 MB | small | 10 GiB is enough |
+| AWS CLI | about 250 MB | small | 10 GiB is enough |
 
 A new size applies to new agents. To grow the volume of an existing agent, resize its PVC `state-agent-<name>-0`
 (the StorageClass must allow volume expansion).
@@ -326,6 +389,108 @@ agent").
 NOTE: The download hosts are open only for the init container, with the credential `egress-setup-proxy` (generated
 by the playbook, or by Terraform with `external_secrets`). The agent container cannot use them. The toolchain comes
 from the `Agent` object only. The repository and the issue text cannot change it.
+
+### Give an agent a custom toolchain
+
+A custom toolchain gives an agent tools that no preset has, for example `bats`, `make` and `shellcheck` (#598). The
+deployment defines it in its instance config. A change needs a deploy, not an agentdev release.
+
+- A custom toolchain is a list of downloads. Each download has an `https` URL and a SHA-256 for each architecture
+  (`amd64`, `arm64`), or one URL for `all`.
+- The init container `toolchain` installs the downloads below `$TOOLCHAIN/custom/<name>`, with the same checks as
+  a preset: the read-only mount, the manifest hash and the `Reinstalled` security event.
+- There are no install commands. Each kind of download has fixed steps:
+
+| `kind` | Install | Example `path` entry |
+|--------|---------|----------------------|
+| `tar` | unpacks the archive (gzip, xz or bzip2) into `<file name>/`; `strip` removes leading directories (0 to 5) | `bats/bin` |
+| `file` | installs the file as `bin/<file name>`, executable | `bin` |
+| `deb` | unpacks the Debian package into `<file name>/` with `dpkg-deb -x`; no install scripts and no dependencies | `make/usr/bin` |
+
+The other fields of a custom toolchain:
+
+| Field | Meaning |
+|-------|---------|
+| `files` | the downloads: `name`, `kind`, `strip` (`tar` only) and `arch` with `url` and `sha256` (1 to 10 entries) |
+| `path` | entries below `$TOOLCHAIN/custom/<name>` that go on the search path of the agent |
+| `verify` | commands that must exit 0 after the install, for example `[shellcheck, --version]` |
+| `hosts` | more download hosts, for example the target of a redirect (`objects.githubusercontent.com`) |
+| `env` | variables for the agent container. A value that starts with `$TOOLCHAIN/` gets the toolchain directory |
+| `allow` | entries for the tool allow-list of the agent, for example `Bash(make:*)` |
+
+1. Get the URL and the SHA-256 of each download from the publisher of the tool.
+2. Add every download host to the setup egress list: Ansible `setup_egress_hosts`, on `kind` the play variable
+   `kind_setup_egress_hosts`.
+3. Add the toolchain to the instance config: Ansible `toolchains`, on `kind` `operator_toolchains` in
+   `kind.vars.yml`. In Git mode, render the manifests again (`render.yml`).
+4. Add the name to the agent: `agents[].toolchain.custom` (GKE), `kind_agents_toolchain` (`kind`) or
+   `spec.toolchain.custom` in the `Agent` manifest (Git mode).
+5. Deploy again.
+6. Do the command `kubectl -n coding-agents get agent <name> -o jsonpath='{.status.toolchain}'` to see the result.
+   The `message` shows `custom <name>` when the toolchain is ready.
+
+This example gives the agent `headlamp` the tools `bats`, `make` and `shellcheck` on GKE. Replace each `<sha256>` with
+the value of the publisher:
+
+```yaml
+setup_egress_hosts: [dl.google.com, static.rust-lang.org, github.com, codeload.github.com,
+                     objects.githubusercontent.com, release-assets.githubusercontent.com, snapshot.debian.org]
+toolchains:
+  shell-tools:
+    files:
+      - name: bats
+        kind: tar
+        strip: 1
+        arch: {all: {url: "https://github.com/bats-core/bats-core/archive/refs/tags/v1.11.1.tar.gz", sha256: "<sha256>"}}
+      - name: shellcheck
+        kind: tar
+        strip: 1
+        arch:
+          amd64: {url: "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.x86_64.tar.xz", sha256: "<sha256>"}
+          arm64: {url: "https://github.com/koalaman/shellcheck/releases/download/v0.10.0/shellcheck-v0.10.0.linux.aarch64.tar.xz", sha256: "<sha256>"}
+      - name: make
+        kind: deb
+        arch:
+          amd64: {url: "https://snapshot.debian.org/archive/debian/<date>/pool/main/m/make-dfsg/make_4.3-4.1_amd64.deb", sha256: "<sha256>"}
+          arm64: {url: "https://snapshot.debian.org/archive/debian/<date>/pool/main/m/make-dfsg/make_4.3-4.1_arm64.deb", sha256: "<sha256>"}
+    path: [bats/bin, shellcheck, make/usr/bin]
+    verify: [[bats, --version], [shellcheck, --version], [make, --version]]
+    allow: ["Bash(bats:*)", "Bash(make:*)", "Bash(shellcheck:*)"]
+agents:
+  - name: headlamp
+    toolchain: {custom: [shell-tools]}
+```
+
+NOTE: Use `snapshot.debian.org` for a `deb` download. `deb.debian.org` removes old package versions, and then the
+pinned URL does not operate after that.
+
+NOTE: A custom toolchain can also have presets in the same agent, for example
+`{presets: {go: "1.27.4"}, custom: [shell-tools]}`. The search path has the agent's `path` first, then the
+presets, then the custom toolchains.
+
+**Checks of the operator.** The operator reads the custom toolchains when it starts. It does not start when
+`toolchains` is not valid JSON or has an unknown field. A custom toolchain with an error is invalid, and each agent
+that names it gets phase `invalid` with reason `InvalidToolchain`. The message tells the error. The operator refuses:
+
+- a URL that is not `https`, or that has a user, a port or a query;
+- a SHA-256 that is not 64 lower-case hexadecimal characters;
+- a URL host or a `hosts` entry that is not in the setup egress list;
+- a `path` entry that goes out of the toolchain;
+- an `env` name that agentdev sets (for example `PATH`, `HTTPS_PROXY`, `CLAUDE_*`, `ANTHROPIC_*`, `GIT_*`). A
+  variable that agentdev or a preset already sets is never replaced;
+- the name of a built-in preset: `go`, `rust`, `terraform`, `gcloud` and `awsCli` are reserved (#565). Rename a
+  custom toolchain with one of these names, or use the preset. Ansible stops with the same message.
+
+**When the install fails.** A checksum mismatch, a failed download or a failed `verify` gives reason `StepFailed`.
+A symbolic link that goes out of the toolchain also gives `StepFailed`. The pod stays in `Init`.
+
+WARNING: The init container of each agent with a toolchain can use every setup egress host, and the agent container
+can use none of them. This is also true for a host that the agents' own allow-list has. For example, if you add
+`.githubusercontent.com`, the agents cannot get `raw.githubusercontent.com` anymore. Add exact host names, not
+domains.
+
+CAUTION: The SHA-256 makes sure that the download does not change. It does not make sure that the tool is safe. Get
+the value from the publisher, and check the publisher before you add a tool (threat model V6).
 
 ### Set the poll interval
 
@@ -361,17 +526,60 @@ only when the agents have no job.
 The operator writes a harness guide for each agent (#206). The guide tells the agent what agentdev gives it and what
 it does not give it. The loop adds the guide to the system prompt of each Claude run.
 
-1. Run this command:
-   `kubectl -n coding-agents get configmap agentdev-guides -o jsonpath='{.data.<name>}'`
-   The output shows the guide of the agent `<name>`.
-2. To change the list of hosts in the guide, change the egress allow-list. Refer to *Egress allow-list*.
-   Then deploy the operator again: on `kind`, run the playbook with the tag `operator`. On GKE, run the Ansible playbook.
-   The operator writes the guides again when it starts.
+The guide shows these items:
+
+- The repository, the forge and the reviewer of the agent.
+- The approvals and the credential proxy.
+- The hosts of the egress allow-list.
+- The registry cache, when `registry_proxy` is `cluster` or `artifact_registry` (#203). Refer to *Registry cache*.
+  The guide tells the agent to use the package managers and not to change their settings.
+- The executors of the repository of the agent.
+- The server checks of these executors (#205), at most 20 lines. The guide tells the agent to use the MCP tools
+  `server_checks` and `server_check` of obs-mcp. It tells the agent not to use `ssh`, `curl` or `/proc`.
+  The guide shows the checks only when all of these conditions are true:
+  - `obs_mcp.enabled` is `true` and `obs_mcp.server_checks` is not `false`. The playbooks set `OBS_MCP_PROBES` of
+    the operator from these values.
+  - The executor is valid, has `ssh: true` and is not paused.
+  - The executor has an SSHTarget in the `Ready` phase. The `server_checks` tool uses the same conditions.
 
 The fixed part of the guide is in the operator image. You cannot edit it.
 
-All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the default settings is approximately
-2 KB, and its maximum size is 6000 bytes. Thus one instance can have approximately 170 agents at the maximum size.
+1. Run this command:
+   `kubectl -n coding-agents get configmap agentdev-guides -o jsonpath='{.data.<name>}'`
+   The output shows the guide of the agent `<name>`.
+
+### Change the harness guide of an agent
+
+Do this task when the guide must show a different list of hosts, a registry cache or other server checks.
+
+1. Change the setting that the guide shows:
+   - For the hosts, change the egress allow-list. Refer to *Egress allow-list*.
+   - For the registry cache, set `registry_proxy`. Refer to *Configure the registry cache*.
+   - For the server checks, change `probes` of the executor. Refer to *Add a server check*. Make sure that obs-mcp
+     is on (`obs_mcp.enabled: true`) and that the SSHTarget of the executor is `Ready`.
+2. Deploy the operator again:
+   - On `kind`, run `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml --tags operator`.
+   - On GKE, run the Ansible playbook `deploy.yml`.
+3. Do step 1 of *See the harness guide of an agent*.
+   The guide shows the new settings. The operator writes the guides again when it starts.
+
+### Test the harness guide on kind
+
+Do this task to make sure that an agent uses the registry cache and the server checks.
+
+WARNING: The test runs a real Claude task. It uses a Claude credential and costs money.
+
+1. Deploy `kind` with the registry cache:
+   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e registry_proxy=cluster --tags registry-cache,operator,agents`
+2. Deploy obs-mcp with the server checks:
+   `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml -e '{"obs_mcp": {"enabled": true}}' --tags mcp`
+3. Run `scripts/e2e-guide.sh`.
+   The script enrols a test server, gives an issue to the first agent and checks the result.
+   Each check shows `PASS` or `FAIL`. The exit code is the number of failures.
+
+NOTE: All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the default settings is
+approximately 2 KB. The maximum size of a guide is 6000 bytes. Thus one instance can have approximately 170 agents
+at the maximum size.
 
 ### Reference: the agent pod
 
@@ -393,6 +601,8 @@ All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the
 | Concurrency | `MAX_CONCURRENT` (default 2) | `max_concurrent`, `agents[].max_concurrent` |
 | Turn limit of one Claude run (#336) | `MAX_TURNS` (default 40) | `max_turns`, `agents[].max_turns` |
 | Model and effort of the Claude runs (#564) | `kind_agents_model`, `kind_agents_effort` (default empty: the CLI default) | `claude_model`, `claude_effort`, `agents[].model`, `agents[].effort` |
+| Retries after an infrastructure stop (#593, #616) | `kind_agents_retries` (per agent; default empty: 2 retries) | `agent_retries`, `agents[].retries` |
+| Memory use records of the agent container (#588, #616) | `kind_agents_diagnostics` (per agent; default empty: off) | `agent_diagnostics`, `agents[].diagnostics` |
 | Poll interval (when webhooks do not operate) | `POLL_SECONDS` | `poll_seconds` |
 | Cost labels on namespaces, agent and executor pods (#184) | `COST_LABELS` (default `service=agentdev,environment=dev`) | `agentdev_labels` (plus `service: agentdev`) |
 | Agent StorageClass | `AGENT_STORAGE_CLASS` (empty: cluster default) | `agent_storage_class` (default `agentdev-agent`, `pd-standard`) |
@@ -721,6 +931,73 @@ Use the same script for `agentdev.dev_Executor` and `agentdev.dev_ProjectSecret`
 To show the state of all agents, do this command:
 `kubectl -n coding-agents get agents`. The column `READY` shows the `Ready` condition.
 
+## Registry cache
+
+The registry cache (`registry-cache`, #203) keeps copies of npm, PyPI and Go packages. The agents install packages
+through the cache. The agents do not get a registry credential. The cache is read-only: an agent cannot publish a
+package through it. Only an executor can publish.
+
+When the cache is on, the agents cannot connect to the npm, PyPI and Go registries directly. The playbook removes
+these hosts from the egress allow-list. The default is off: the agents connect to the public registries through the
+egress proxy, as before.
+
+| Mode | Where | Caches |
+|---|---|---|
+| `off` | all | none (default) |
+| `cluster` | `kind`; GKE without Artifact Registry (`create_artifact_registry = false`) | Verdaccio (npm), devpi (PyPI) and Athens (Go) in the cluster, each with one 5 GiB volume |
+| `artifact_registry` | GKE | Artifact Registry remote repositories `agentdev-npm`, `agentdev-pypi` and `agentdev-go` |
+
+### Configure the registry cache
+
+Do this task to make the agents install npm, PyPI and Go packages through the cache.
+
+1. Select the mode from the table above.
+2. On `kind`:
+   1. Set `registry_proxy: cluster` in `kind.vars.yml`.
+   2. Run `ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml --tags registry-cache,operator,agents`.
+3. On GKE with `artifact_registry`:
+   1. In `terraform/instance.tfvars` of the deployment repository, set `registry_proxy = true`.
+   2. Run `terraform plan`.
+      Make sure that the plan adds three repositories, one service account and four IAM members.
+   3. Run `terraform apply`.
+   4. Run `terraform output registry_proxy`.
+   5. In `ansible/instance.yml`, set `registry_proxy: artifact_registry`.
+   6. Copy the output of step 4 into `registry_proxy_artifact_registry` in `instance.yml`.
+   7. Run the playbook.
+4. On GKE with `cluster`: set `registry_proxy: cluster` in `instance.yml`, then run the playbook.
+5. Stop and start each agent.
+   The agents read the cache settings when their pod starts.
+6. Do a check:
+   `kubectl -n coding-agents exec agent-alice-0 -c agent -- npm view left-pad version`
+   The output shows a version number.
+
+To stop the cache, set the mode to `off` and do steps 2 to 5 again. The playbook removes the cache and its volumes.
+
+CAUTION: When the cache is on, a build that uses a different registry needs that host on the allow-list
+(`egress_extra_hosts`). crates.io stays on the list until the cache supports it.
+
+### Reference: registry cache
+
+| Setting | Default | Where |
+|---|---|---|
+| Mode | `off` | Ansible `registry_proxy` (`kind.vars.yml` on kind, `instance.yml` on GKE) |
+| Hosts removed from the agents' list when the cache is on | `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org` | Ansible `registry_proxy_upstream_hosts` |
+| Remote repositories (GKE) | off | Terraform `registry_proxy` (needs `create_artifact_registry`) |
+| Repository URLs and service account (GKE) | none | Ansible `registry_proxy_artifact_registry` = `terraform output registry_proxy` |
+| Volume of each cache (`cluster`) | `5Gi` | Ansible `registry_cache_storage`, `registry_cache_storage_class` |
+| Settings for the agents | `npm_config_registry`, `PIP_INDEX_URL`, `UV_DEFAULT_INDEX`, `GOPROXY`, `GOSUMDB` | ConfigMap `registry-proxy` (the operator adds it to the agent container) |
+
+NOTE: The gateway accepts only `GET` and `HEAD` requests. `npm audit` and `npm publish` do not operate through the
+cache. The ConfigMap sets `npm_config_audit` to `false`.
+
+NOTE: With `artifact_registry`, only the gateway pod gets a Google token, through Workload Identity. The token gives
+read access to the three repositories only.
+
+NOTE: Private registries for each project are not in this release (#248).
+
+NOTE: `render.yml` (GitOps render mode) renders the registry cache too (#615). Refer to "Render the manifests for a
+GitOps engine".
+
 ## Labels
 
 agentdev labels its cloud resources and Kubernetes objects with `service` and `environment`, so the billing export
@@ -814,7 +1091,7 @@ sends traffic only to a ready pod.
 
 ### How agentdev limits the effect
 
-agentdev 1.3.0-rc.3 has these measures. They reduce the loss from a preemption. They do not prevent it.
+agentdev 1.3.0 has these measures. They reduce the loss from a preemption. They do not prevent it.
 
 1. **Drain before an upgrade.** The operator replaces an agent pod only when the agent has no running job, for at most
    `rollout.drain_max_minutes`. This protects jobs from an upgrade of agentdev. It does not protect them from a
@@ -850,6 +1127,12 @@ agentdev 1.3.0-rc.3 has these measures. They reduce the loss from a preemption. 
 
    WARNING: A job that a security pause stopped never starts again. Set the limit with care: a job that stops again
    and again can use the budget of the agent.
+
+   To set the limit, use these keys (#616):
+   - On GKE: `agents[].retries` in `ansible/instance.yml`, for example `{infrastructure: 4}`. The instance-wide
+     default is `agent_retries`. The keys of the agent have priority over the keys of `agent_retries`.
+   - On `kind`: `kind_agents_retries` in `kind.vars.yml`, for example `{alice: {infrastructure: 4}}`.
+   - In Git mode: `spec.retries` in the `Agent` manifest.
 5. **The end of the agent process is recorded.** When the agent process ends with an error, the worker writes one log
    line, the file `jobs/<job>.exit` (JSON) and a run event for the job record. They have:
    - the exit status and the signal, for example `137 (SIGKILL)`
@@ -863,13 +1146,23 @@ agentdev 1.3.0-rc.3 has these measures. They reduce the loss from a preemption. 
    run. If the kernel kills the whole container, the loop dies too. No record is written in this case.
 
 To record the memory use of the agent container during a job, set `spec.diagnostics.resources: true`. The interval is
-`spec.diagnostics.intervalSeconds` (default 60). It is off by default, and it adds no load when it is off.
+`spec.diagnostics.intervalSeconds` (default 60, range 5 to 3600). It is off by default, and it adds no load when it
+is off.
 
-#### Upgrade to 1.3.0-rc.3
+1. On GKE: set `agents[].diagnostics` in `ansible/instance.yml`, for example `{resources: true, intervalSeconds: 60}`.
+   To set it for all agents, set `agent_diagnostics`. The keys of the agent have priority over the keys of
+   `agent_diagnostics`.
+   On `kind`: set `kind_agents_diagnostics` in `kind.vars.yml`, for example `{alice: {resources: true}}`.
+   In Git mode: set `spec.diagnostics` in the `Agent` manifest.
+2. Deploy again. The operator replaces the agent pod after the running jobs end.
+
+#### Upgrade to 1.3.0
 
 The deployment playbook applies the new Agent field and a new ClusterRole `agentdev-operator-nodes`. The role has
 only `get` on `nodes`. Without it, the operator finds the reason from the pod condition alone. An Agent without
-`spec.retries` keeps its pod template and gets 2 retries.
+`spec.retries` keeps its pod template and gets 2 retries. The playbooks set `spec.retries` and `spec.diagnostics` only
+when `agents[].retries`, `agents[].diagnostics`, `agent_retries`, `agent_diagnostics` (GKE) or `kind_agents_retries`,
+`kind_agents_diagnostics` (`kind`) have a value (#616).
 
 ### Find out if a preemption stopped a job
 
@@ -925,7 +1218,8 @@ Choose the options that fit the cost target of the instance.
 - Run the agent pool on normal VMs. Set `agent_pool_spot = false`. Jobs are no longer stopped by a preemption, and
   agents do not wait for Spot capacity. The cost of each agent hour increases.
 - Make the system nodes larger with `system_machine_type`, if the nodes have too little memory (`kubectl top nodes`).
-- Keep `spec.retries.infrastructure` at its default of 2, or set it higher for an agent on Spot VMs.
+- Keep `spec.retries.infrastructure` at its default of 2, or set it higher for an agent on Spot VMs
+  (`agents[].retries` in `ansible/instance.yml`).
 - Give each issue a task of a size that a job can finish in a short time. A short job loses less in a preemption.
 
 CAUTION: A change of `system_pool_spot` or `agent_pool_spot` replaces the node pool. The platform, or the agents
@@ -1712,7 +2006,7 @@ subscribe again.
 |---|---|
 | `GET /api/me` | the caller (`sub`, `preferred_username`, `email`) |
 | `GET /api/agents` | each agent: `name`, `repos`, `forge`, `phase` (`running`, `starting`, `stopped`, `paused`, `blocked`, `invalid`), replicas, `managed` (an Agent object exists; `false` for a StatefulSet from before the operator), `paused`, `maxConcurrent`, `scaleToZero` (#57), `securityEvents` (count, last 7 days, #70) |
-| `GET /api/audit` | audit trail of the write API (#91), newest first. Only `agentdev-admins` (403 for other users). Filters: `agent`, `result` (`ok`, `denied`, `invalid`, `error`, `unauthenticated`), `since`, `limit` (1..500, default 100), `cursor` as for security events. The action `permission` (#505) records a change of `spec.permission` of an Agent, with `before.permission` and `after.permission` |
+| `GET /api/audit` | audit trail of the write API (#91), newest first. Only `agentdev-admins` (403 for other users). Filters: `agent`, `result` (`ok`, `denied`, `invalid`, `error`, `unauthenticated`), `since`, `limit` (1..500, default 100), `cursor` as for security events. The action `permission` (#505) records a change of `spec.permission` of an Agent, with `before.permission` and `after.permission`. The action `agent-merge` (#608) records a gated merge of an agent's own PR (`result` `ok`) or its refusal (`denied`), with `who.username` `agent:<name>` (authenticated by the sidecar's merge audit token) and the PR, head sha, reason and the sidecar's `reportedApprover` and `reportedReviewer` in `request` |
 | `GET /api/agents/{name}` | one agent for the agent drawer (#344): the fields of `GET /api/agents`, plus `pods` (`name`, `phase`, `ready`, `restarts`, `started`, `reason`), `waitingOn` (items of kind `approval`, `usage-pause`, `paused`, `blocked` or `invalid`), `recentJobs` and `guide` (the harness guide that the operator writes). Only for `agentdev-admins` members: `permission` (#505), the permission mode `mode` (`dontAsk` or `auto`) and the classifier rules `autoMode` (`allow`, `softDeny`, `environment`). An `agentdev-admins` member sees every agent. Other users see only agents with a repository where they have write access. For other agents the API gives 404. |
 | `GET /api/platform` | the health of the platform for the Platform page (#344). Only `agentdev-admins` (403 for other users). It gives `version`, `checked` and `components`: `api`, `router`, `operator`, `claude-proxy`, `authentik`, `forge-token`, `egress-proxy` and `agent-pool`. Each has `status` (`ok`, `degraded`, `down`, `absent`, `unknown`), `detail` and a `command` to look deeper. It gives no Secret values. |
 | `GET /api/jobs` | the jobs for the Work board (#345), newest update first. A job is one issue handed to an agent and the PR of the agent for it. Fields: `id`, `agent`, `repo`, `forge`, `issue`, `pr`, `title` (untrusted text), `url`, `prUrl`, `phase` (`queued`, `build`, `review`, `done`), `outcome` (`merged` or `closed`, for `done`), `created`, `updated`, `closed`. Filters: `agent`, `repo`, `phase`, `scope`, `limit` (1..500, default 100), `cursor`. `unavailable` lists the repositories the forge did not answer for. The source is the forge, read with the API's read-only credential and kept for 90 s, plus the pending Approval objects (phase `build`). It never reads agent output, botboard or the worker state. After 90 s, the API sends the kept data at once and reads the forge again in the background (#519). Data older than 10 min is not sent: the request waits for the forge. The API reads at most 8 repositories at the same time. Same visibility as the agent drawer. |
@@ -2186,6 +2480,81 @@ The test does not operate in check mode (`--check`).
 The objects are in `infra/ansible/roles/ingress/templates/gateway.yaml.j2`. Risks: `docs/security.md` R66 to R68.
 Cost: the forwarding rule costs approximately $18 each month; Cloud Armor adds approximately $7 each month.
 
+## Gated merge of the agent's own PRs
+
+Off by default: agents never merge. To let one agent merge its **own** PRs after you approve them (#578, #608):
+
+```yaml
+spec:
+  merge:
+    mode: gated               # off (default) | gated
+    approvers: [your-login]   # required with gated: whose approval counts (at most 20)
+    reviewers: [reviewer-login] # required with gated: whose "Reviewer: OK at <sha>" comment counts (at most 16)
+```
+
+In `instance.yml` (and `kind_agents_merge` on kind, #606) set the same on the agent:
+
+```yaml
+agents:
+  - {name: alice, user: alice, repos: my-org/my-repo,
+     merge: {mode: gated, approvers: [your-login], reviewers: [reviewer-login]}}
+```
+
+`approvers` and `reviewers` are GitHub logins (letters, digits and `-`, no `[bot]` logins). The operator marks the
+agent `invalid` when `mode: gated` has no approvers or no reviewers, or when a reviewer is the agent's own forge
+login. The playbook refuses the same settings before it renders.
+
+The forge sidecar (`POST /merge`, `images/forge/merge.go`) reads everything from GitHub with its own credential and
+merges only when all hold:
+
+1. The PR is open, not a draft, opened by the agent from its own `agent/<name>/*` branch, against the default branch.
+2. The latest deciding review of an `approvers` login is `APPROVED` on the exact head commit. A dismissed approval, an
+   approval of an earlier commit, or an approval by anyone else (other collaborators, bots, the agent) never counts.
+   No reviewer's latest review requests changes.
+3. A `reviewers` login wrote a PR comment whose body **starts with** exactly `Reviewer: OK at <sha>`, with `<sha>`
+   the full 40-character head commit that the sidecar reads from GitHub at the merge (#608). If the latest verdict of
+   a `reviewers` login for the head is `Reviewer: changes needed at <sha>`, the merge is refused. These comments do
+   not count: comments by the agent itself, by logins not in `reviewers`, edited comments, comments with the line
+   further down or quoted, verdicts for another commit (stale), and review bodies.
+4. Every check run and commit status on the head passed, and at least one check run completed (#608). A head without
+   check runs is refused; a commit status alone does not count. GitHub reports the PR mergeable under the branch rules.
+5. No approval request of the agent on the PR is open, and changes to protected paths have a person's approval.
+
+Right before the merge call the sidecar reads the head again; if it moved, the merge waits for the next pass. The
+merge call pins the head sha and always makes a merge commit (squash and rebase are not available: the repository
+rule is merge commits only); the agent sends only the PR number. A refusal is a `merge-refused` security event with
+the reason (for example `no comment starting with "Reviewer: OK at <sha>"`, `for another commit, stale`, `in edited
+comments`, `no completed check run`). A PR that is not ready (a check pending, mergeability not computed) is retried
+on the next loop pass without an event.
+
+The reviewer writes its verdict as the start of a new PR comment, for example:
+
+```text
+Reviewer: OK at 0123456789abcdef0123456789abcdef01234567
+```
+
+Audit: the sidecar prints an `AGENTDEV_AUDIT` line with `action: agent-merge` for each merge and each refusal, and
+sends it to the API's internal listener (`POST /internal/merges/<agent>`, #608). The sidecar authenticates with a
+projected token of the agent's service account (audience `agentdev-merge-audit`, 10 minutes), which the operator
+mounts only in the forge container of a gated agent, never in the agent container or a chat pod. The API checks it
+with TokenReview (ClusterRole `agentdev-api-tokenreview`, tokenreviews create only), takes the agent from the token,
+and accepts the record only from a running pod of that agent, for a repository of that agent. It writes an
+`agent-merge` entry in the audit log: `result` is `ok` for a merge and `denied` for a refusal, `who.username` is
+`agent:<name>`, and `request` has the agent's repository, PR, head sha, base, checks, merge commit, `result`
+(`merged` or `refused`), the `reason`, and `reportedApprover` and `reportedReviewer` with `source: forge-sidecar`.
+The approver and reviewer are what the sidecar reported, not checked by the API: the PR's reviews and comments on
+the forge are the authoritative record. To see the merges of an agent, do
+`curl -H "Authorization: Bearer <token>" "https://<api host>/api/audit?agent=<name>"` (admin group). When the API is
+not available, the sidecar log line is the only record.
+
+Gitea: not supported. The sidecar logs that the endpoint stays off; the agent never merges there.
+
+CAUTION: A reviewer must be independent of the agent. Do not give a reviewer login to the agent's own GitHub App or
+user. A repository without CI never gets a gated merge. The sidecar does not know which checks are required. Thus,
+set required checks in branch protection.
+
+Keep branch protection on the default branch (required review, dismiss stale approvals, required checks).
+
 ## Security events
 
 A security event is a record of an action that a guardrail stopped. The forge sidecar and the agent loop write each
@@ -2456,6 +2825,39 @@ WARNING: Add only a host that you trust. An agent can send data to each host on 
    The proxy starts again with the new list.
    NOTE: During the restart of the proxy, the agents cannot connect to the internet for some seconds.
 
+### Add a host for one agent
+
+Do this task when only one agent needs a host, for example a download host for the tools of one project (#599). The
+other agents cannot connect to this host.
+
+WARNING: Add only a host that you trust. The agent can send data to each host on its list.
+
+1. Add the host to the list of the agent:
+   - On `kind`: set `kind_agents_agent_hosts` in `kind.vars.yml`, for example
+     `{alice: [objects.githubusercontent.com]}`.
+   - On GKE: add `egress_hosts` to the agent in `agents` of `instance.yml`, for example
+     `- {name: alice, repos: my-org/my-repo, egress_hosts: [objects.githubusercontent.com]}`.
+2. Write a dot before the name to also allow all subdomains: `.example.com`.
+3. Apply the change:
+   - On `kind`: run the playbook with the tag `agents`.
+   - On GKE: run the playbook (open a pull request in the deployment repository).
+   The proxy reads the new list in 15 seconds. The proxy does not start again.
+4. Make sure that the agent has its own proxy credential:
+   `kubectl -n coding-agents get secret agent-alice-egress-proxy`
+   The operator replaces the pod of the agent when its jobs are complete. The new pod uses the credential.
+
+NOTE: The forge hosts and the toolchain download hosts stay closed to the agent container, also when the list of the
+agent contains them.
+
+NOTE: The playbook refuses a host with a wildcard (`*`), an IP address, a port or a path, and, while the credential
+proxy is on, a host that covers the Claude API (`claude_proxy_upstream_host`, `api.anthropic.com` by default; the
+operator gets it as `CLAUDE_UPSTREAM_HOST` and drops such a host too). Kind applies the same checks to
+`kind_agents_agent_hosts`, including the limit of 64 hosts per agent. Use the form `example.com` or `.example.com`.
+
+NOTE: A console chat session of the agent uses the list of the agent.
+
+NOTE: To remove the hosts, remove `egress_hosts` (or the entry in `kind_agents_agent_hosts`) and do step 3 again.
+
 ### Find the connections that the proxy refused
 
 1. Run this command:
@@ -2475,8 +2877,10 @@ NOTE: The event shows only the method, the host and the port. The event does not
 | Allow-list | `api.anthropic.com`, `.github.com`, `.githubusercontent.com`, `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, `proxy.golang.org`, `sum.golang.org`, `index.crates.io`, `static.crates.io` (a leading dot also allows the subdomains) | `EGRESS_HOSTS` in `kind.vars.yml`; Ansible `egress_hosts` |
 | Forge hosts | `api.github.com`, `github.com`: the forge sidecar only (proxy credential in Secret `egress-forge-proxy`); refused for the agent container | `FORGE_EGRESS_HOSTS`; Ansible `forge_egress_hosts` |
 | Claude API | dropped from the agents' list while the credential proxy is on: agents call `claude-proxy` directly | `CLAUDE_PROXY`; Ansible `claude_proxy` |
-| Toolchain downloads | `dl.google.com`, `static.rust-lang.org`: the init container `toolchain` only (credential `egress-setup-proxy`) | Ansible `setup_egress_hosts` |
-| More hosts | none | `EGRESS_EXTRA_HOSTS`; Ansible `egress_extra_hosts` |
+| Toolchain downloads | `dl.google.com`, `static.rust-lang.org`, `releases.hashicorp.com`, `awscli.amazonaws.com`: the init container `toolchain` only (credential `egress-setup-proxy`); add the hosts of custom toolchains (#598) here | Ansible `setup_egress_hosts`; `kind`: `kind_setup_egress_hosts` |
+| More hosts (all agents) | none | `EGRESS_EXTRA_HOSTS`; Ansible `egress_extra_hosts` |
+| Hosts for one agent (#599, maximum 64) | none: the agent has the list for all agents only | `Agent` `spec.egressHosts`; Ansible `agents[].egress_hosts`; kind `kind_agents_agent_hosts` |
+| Hosts for one executor | see "Deterministic executors" | `Executor` `spec.egressHosts`; Ansible `egress_hosts` of the executor |
 | Proxy image | `ubuntu/squid` `6.6-24.04_beta` (pinned digest; Canonical has no other tag for 24.04) | `EGRESS_PROXY_IMAGE`; Ansible `egress_proxy_image` |
 | Proxy address for the agents | `http://egress-proxy.coding-agents.svc.cluster.local:3128` | operator env `EGRESS_PROXY` (empty = no proxy) |
 | FQDN policy for the proxy (GKE) | on | Ansible `egress_fqdn_policy`; Terraform `enable_fqdn_network_policy`. If it is on and the cluster does not have it, the playbook stops |
@@ -2604,6 +3008,10 @@ The next playbook run (on `kind`, the tag `operator`) makes it again.
    The output shows the stage (`pr`, `merge` or `apply`), the pull request, the commit and the phase.
 2. To read the output of a run, run `kubectl -n agentdev-executors logs job/<run name> -c tool`.
 
+NOTE: The runs of stage `merge`, `apply`, `snapshot` and `drift` of one executor run one at a time. A run with an empty PHASE
+waits for the active run. An approved apply starts first. Then the merge plans start in the order of the merges.
+Runs of stage `pr` do not wait.
+
 ### Stop an executor
 
 1. Run `kubectl -n agentdev-executors patch executor tf-prod --type merge -p '{"spec":{"paused":true}}'`.
@@ -2641,6 +3049,283 @@ The next playbook run (on `kind`, the tag `operator`) makes it again.
   [Add a host for an executor](#add-a-host-for-an-executor).
 - Design: [security model, phase 5](security-model.md#phase-5-deterministic-executors-69).
 
+## SSH access for executors
+
+An executor can connect to a server with SSH (#204). It uses an SSH certificate that is valid for some minutes. The
+certificate authority (step-ca) runs in its own namespace `agentdev-ssh-ca` (`SSH_CA_NS`). The operator can read only
+its provisioner key there, not the CA keys. Only the operator can get certificates
+from it. No agent and no AI process gets SSH access. Design: [ADR 0007](adr/0007-ssh-certificate-authority.md).
+
+Each server is an `SSHTarget` object. Only cluster admins can write `SSHTarget` objects. The server has two local
+users:
+
+| User | Principals | sudo | Used by |
+|---|---|---|---|
+| `agentdev` | `agentdev-<executor>-apply` | yes | the apply after an approval |
+| `agentdev-check` | `agentdev-<executor>-check`, `agentdev-probe` | no | the merge plan (`--check`) and the probe |
+
+The executor plans of pull request heads never get SSH access (owner decision on #204).
+
+### Set up the SSH certificate authority
+
+Do this task one time for each instance.
+
+WARNING: The CA keys let a person log in to all enrolled servers. Do not copy the Secrets `step-ca` and
+`step-ca-provisioner` out of the cluster.
+
+1. Make sure that `kubectl` uses the cluster of the instance and that Docker operates.
+2. Run `scripts/ssh-ca-init.sh`.
+   The script makes the CA keys in a temporary directory, makes the Secrets `step-ca` and `step-ca-provisioner`, and
+   deletes the directory. It shows the public keys of the user CA and of the host CA.
+3. Run `ansible-playbook infra/ansible/kind.yml --tags operator` (`kind`) or the playbook (GKE).
+4. Make sure that the CA runs: `kubectl -n agentdev-ssh-ca rollout status deploy/step-ca`
+
+NOTE: The script never replaces a Secret. If the Secrets exist, the script stops.
+
+NOTE: To keep the X.509 root key of the CA, add `--keep-root <directory>`. Move the key to offline storage. The
+cluster does not need it.
+
+### Enrol a server
+
+Before you do this task, make sure that you have root access to the server, and that the server runs OpenSSH 8.2
+or a later version.
+
+1. On the server, read the fingerprint of the host key: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+   The output starts with `SHA256:`.
+2. Apply the `SSHTarget` object:
+
+   ```bash
+   kubectl -n agentdev-executors apply -f - <<'EOF'
+   apiVersion: agentdev.dev/v1alpha1
+   kind: SSHTarget
+   metadata: {name: web1}
+   spec:
+     host: web1.example.com
+     executor: ansible-prod
+     hostKeyFingerprint: "SHA256:<fingerprint from step 1>"
+   EOF
+   ```
+
+3. Wait one minute. Then run `kubectl -n agentdev-executors get sshtarget web1`.
+   The column PHASE shows `Enrolling`. If it shows `HostKeyMismatch`, the server sent another host key. Do not
+   continue. Do the step 1 again on the correct server.
+4. Run `scripts/ssh-enrol.sh web1 > enrol-web1.sh`.
+   For an Ansible playbook, add `--format ansible`. For cloud-init, add `--format cloud-init`.
+5. Read the file. Then run it on the server as root, with your own access.
+   The script makes the two users, the principals files and the sshd settings, and installs the host certificate.
+6. Wait some minutes. Then run `kubectl -n agentdev-executors get sshtarget web1`.
+   The column PHASE shows `Ready`.
+
+NOTE: The operator signs the host key only if it has the fingerprint from step 1. The executors accept the server
+only with that host certificate. They do not trust a host key on first use.
+
+NOTE: The operator probes each server every `SSH_PROBE_MINUTES` (10). If a probe fails, the phase changes to
+`NotReady`.
+
+### Remove a server
+
+1. Run `kubectl -n agentdev-executors delete sshtarget web1`.
+   The executors cannot connect to the server after the next poll.
+2. On the server, delete `/etc/ssh/auth_principals/agentdev` and `/etc/ssh/auth_principals/agentdev-check`.
+3. On the server, delete `/etc/ssh/sshd_config.d/50-agentdev.conf` and `/etc/sudoers.d/agentdev`, then reload sshd.
+
+NOTE: Certificates are valid for some minutes only. You do not have to revoke them.
+
+### Rotate the CA key
+
+Do this task when you replace the CA, or immediately when a CA key is possibly known to other persons.
+
+WARNING: If a CA key is possibly known to other persons, first stop the old key on each server. Write the old user CA
+key to the KRL: `ssh-keygen -k -f /etc/ssh/agentdev_revoked_keys -s <old user CA public key file>` (this command
+replaces the file; add `-u` to add to it). Then reload sshd.
+
+1. Make the new CA in a local directory: `scripts/ssh-ca-init.sh --out <directory>`.
+   The script shows the new user CA key. It makes no Secret.
+2. On each server, add the new user CA key to `/etc/ssh/agentdev_user_ca.pub`. Keep the old key. Then reload sshd.
+   sshd accepts certificates of the two keys.
+3. Replace the two Secrets: run `kubectl -n agentdev-ssh-ca delete secret step-ca step-ca-provisioner`, then
+   `scripts/ssh-ca-init.sh --from <directory>`.
+4. Delete the directory.
+5. Run `kubectl -n agentdev-ssh-ca rollout restart deploy/step-ca`.
+   At the next poll, the operator signs new host certificates, because the host CA changed. The phase of each
+   server changes to `NotReady` until step 6 is done.
+6. Run `scripts/ssh-enrol.sh <target>` again for each server and apply it.
+   The file has the new host certificate and the new user CA key.
+
+### Set up an Ansible executor
+
+Do this task after you enrolled the servers of the executor (see [Enrol a server](#enrol-a-server)). In each
+`SSHTarget`, `spec.executor` is the name of the executor.
+
+The executor runs three stages:
+
+| Stage | Command | Server access |
+|---|---|---|
+| Pull request head | `spec.prPlan` (for example `--syntax-check`, `ansible-lint`) | none |
+| Merge commit | `spec.plan` (`--check --diff`) | user `agentdev-check`, no sudo |
+| Apply, after `/approve` | `spec.apply` | user `agentdev`, sudo |
+
+WARNING: Do not give the plan of a pull request head access to a server. A task with `check_mode: false` runs also
+in check mode. agentdev does not let you set it: an executor with `ssh: true` must have `prPlan`.
+
+1. Apply the Executor object:
+
+   ```bash
+   kubectl -n agentdev-executors apply -f - <<'EOF'
+   apiVersion: agentdev.dev/v1alpha1
+   kind: Executor
+   metadata: {name: ansible-prod}
+   spec:
+     environment: prod-servers
+     repo: owner/servers
+     path: ansible
+     image: alpine/ansible@sha256:<digest>
+     ssh: true
+     prPlan: {command: [sh, -c, 'ansible-playbook --syntax-check site.yml > $(PLAN_FILE)']}
+     plan: {command: [sh, -c, 'ansible-playbook -i $(AGENTDEV_SSH_INVENTORY) site.yml --check --diff > $(PLAN_FILE)']}
+     apply: {command: [ansible-playbook, -i, $(AGENTDEV_SSH_INVENTORY), site.yml]}
+     forgeSecret: exec-ansible-prod-forge
+   EOF
+   ```
+
+2. Do the steps 3 and 4 of [Set up an executor](#set-up-an-executor) (branch protection, deny list).
+
+The merge and apply Jobs get these values:
+
+| Name | Value |
+|---|---|
+| `AGENTDEV_SSH_INVENTORY` | an inventory with one line for each `Ready` server of the executor |
+| `AGENTDEV_SSH_CONFIG` | the ssh configuration: certificate, `known_hosts` of the host CA, the proxy |
+| `ANSIBLE_SSH_ARGS` | `-F $(AGENTDEV_SSH_CONFIG)` |
+| `ANSIBLE_SSH_USETTY` | `False` (the certificates permit no PTY) |
+
+NOTE: The operator makes a new key and a certificate for each merge plan and each apply. The certificate is valid
+for 15 minutes. The key ID in the sshd log is `executor/<run>/<commit>`.
+
+NOTE: The check output is the plan file. The person approves that file, but Ansible does not prove that the apply
+does what the check showed. Terraform has this proof, Ansible does not.
+
+NOTE: The executor egress proxy opens port 22 only to the `Ready` servers of the executor, and only for the merge
+and apply Jobs. If a server uses another port, add a NetworkPolicy for the proxy to that port.
+
+### Publish server snapshots
+
+An executor can collect facts from its servers at fixed times (#205). The agents read the result. The snapshot uses
+the user `agentdev-check` and no checkout. No code from the repository runs.
+
+1. Add `spec.snapshot` to the Executor:
+
+   ```bash
+   kubectl -n agentdev-executors patch executor ansible-prod --type=merge -p \
+     '{"spec":{"snapshot":{"command":["ansible","all","-i","$(AGENTDEV_SSH_INVENTORY)","-m","ansible.builtin.setup"],"intervalHours":24}}}'
+   ```
+
+2. After the next poll, read the result: `kubectl -n coding-agents get configmap agentdev-snapshots -o yaml`
+   The key is the name of the executor.
+
+NOTE: The operator removes values that look like passwords, tokens and private keys, and keeps at most 64 KiB for
+each executor. The text can still contain data from the servers. The agents treat it as data, not as instructions.
+
+### Find drift on the servers
+
+The drift check of an executor runs the plan command on the newest commit of the protected branch (#205). For
+Ansible, this is `--check --diff`. The check uses the user `agentdev-check` and the read-only plan credentials. It
+keeps no plan file and requests no approval. It cannot change a server.
+
+1. Add `spec.drift` to the Executor. The pattern finds a change in the output:
+
+   ```bash
+   kubectl -n agentdev-executors patch executor ansible-prod --type=merge -p \
+     '{"spec":{"drift":{"changedPattern":"changed=[1-9]","intervalHours":24}}}'
+   ```
+
+   For Terraform, use `"changedPattern":"Plan: [0-9]+ to"`. To use another command, add `"command":[...]`.
+   On GKE, set `drift: {changed_pattern: "changed=[1-9]", hours: 24}` for the executor in `instance.yml`.
+
+2. Wait for the next poll. Then make sure that the run is there:
+   `kubectl -n agentdev-executors get exr -l agentdev/stage=drift`
+
+3. If the output shows drift, the executor opens the issue "Drift: <executor> (<environment>) differs from <branch>".
+   Fix the code with a pull request, or fix the server.
+
+4. The executor closes the issue after the next clean check.
+
+NOTE: A failed check is not a clean check. The executor adds a comment to the open issue and keeps it open.
+
+NOTE: The agents read the last report with the MCP tool `server_report`, or in ConfigMap `agentdev-drift`.
+
+### Add a server check
+
+A server check is a fixed command that agents can run on the servers of an executor with the MCP tool
+`server_check` (#205). The command runs as `agentdev-check`, without sudo. The agents can change only the arguments.
+Each argument must match its pattern.
+
+CAUTION: Add only commands that read. Do not add a command that runs other commands, for example `sh`, `env`, `find`
+or `xargs`. Do not add commands that show files with secrets.
+
+1. Add the check to `spec.probes` of the Executor. An element `{name}` of the command is an argument:
+
+   ```bash
+   kubectl -n agentdev-executors patch executor ansible-prod --type=merge -p '{"spec":{"probes":[
+     {"name":"service-status","description":"status of one service",
+      "command":["systemctl","status","--no-pager","{unit}"],
+      "args":[{"name":"unit","pattern":"[a-z0-9@-]+\\.service"}]}]}}'
+   ```
+
+   On GKE, set `probes:` for the executor in `instance.yml`, with the same fields.
+
+2. To require an approval for each call, set `"sensitive":true` on the check.
+
+3. Get the snippet for each server of the executor: `scripts/ssh-enrol.sh <target>`
+
+4. Apply the snippet on each server as root. The snippet writes the allow-list `/etc/agentdev/probes` of the server.
+
+   WARNING: The server runs only the checks in its own allow-list. If you do not apply the snippet, the new check
+   fails on that server.
+
+5. Turn on the tools in obs-mcp. Set `obs_mcp: {enabled: true}` in `kind.vars.yml` and run
+   `ansible-playbook infra/ansible/kind.yml --tags mcp` (`kind`), or set it in `instance.yml` (GKE). The tools
+   `server_checks`, `server_check` and `server_report` are on by default (`obs_mcp.server_checks`).
+
+6. Add the obs MCP server to the project spec (see "Give agents the observability tools").
+
+7. Make sure that the check operates. In an agent session, call `server_checks`, then `server_check` with a target
+   and the check name.
+
+NOTE: Each call is an `ExecutorRun` with stage `probe` and a SecurityEvent (`executor.probe`). A refused call is
+the SecurityEvent `executor.probe-refused`. The key ID in the sshd log is `check/<run>`.
+
+NOTE: To remove a check, remove it from `spec.probes` and apply the new snippet on each server.
+
+To approve a sensitive check:
+
+1. Open the issue "Server check approvals: executor <executor>" in the repository of the executor.
+2. Read the argv in the request.
+3. Reply `/approve <id>` or `/deny <id>`. An approval permits one run within one hour.
+
+### Reference: SSH access
+
+| Setting | Default | Where |
+|---|---|---|
+| `SSH_CA_NS` (namespace of the CA; never the executors namespace) | `agentdev-ssh-ca` | Ansible `ssh_ca_ns` (GKE), `operator_ssh_ca_ns` (kind) |
+| `STEP_CA_IMAGE` (image of the CA, by digest) | `smallstep/step-ca:0.28.4@sha256:...` | Ansible `step_ca_image` (GKE), `operator_step_ca_image` (kind) |
+| `SSH_ENROL_POLL_SECONDS` (time between two passes over the SSHTargets) | 60 | operator env |
+| `SSH_PROBE_MINUTES` (time between two probes of a `Ready` server) | 10 | operator env |
+| User certificate lifetime | 15 minutes maximum | step-ca provisioner `agentdev-operator` |
+| Host certificate lifetime | 90 days; the operator signs a new one 30 days before the end | step-ca provisioner |
+| Server check certificate lifetime | 5 minutes, `force-command /usr/local/sbin/agentdev-probe` | operator (#205) |
+| `PROBE_RATE_PER_MIN`, `PROBE_RATE_BURST` (server checks, all agents; one server gets half) | 20, 5 | Ansible `probes` (GKE), `operator_probes` (kind) |
+| Server check output | 64 KiB, timeout 20 s on the server, redacted | operator and `agentdev-probe` |
+| Drift interval (`spec.drift.intervalHours`) | 24 h | Executor; Ansible `drift.hours` |
+
+- The certificates have no extensions: no PTY, no port forwarding, no agent forwarding, no X11 forwarding.
+- The key ID of each certificate is in the sshd log: `executor/<run>/<commit>`, `snapshot/<run>`, `check/<run>`,
+  `probe/<target>` or `host/<target>`.
+- The probe server of the operator (port 8090, Service `agentdev-probe`) accepts calls only from obs-mcp, with the
+  token in Secret `agentdev-probe-token` of the platform namespace.
+- Only the operator can connect to step-ca (NetworkPolicy `step-ca`).
+- Static SSH keys in `exec-<name>-apply` still operate. They are deprecated: use an `SSHTarget` instead.
+- Troubleshooting: [SSH access](troubleshooting.md#ssh-access-for-executors).
 ## Project secrets
 
 A project secret is a credential that the agents of one project, or one agent, can use (#202, ADR 0003). An
@@ -2657,8 +3342,8 @@ is in the secret store, never in the object.
 Names: the value of the ProjectSecret `<n>` is the store key `agentdev-ps-<n>`. External Secrets Operator copies it
 into the Secret `ps-<n>` in the agents namespace. Agent pods do not mount `ps-*` Secrets.
 
-> **Status:** parts 1 to 3 of #202: the object, the store, the copy, the credential broker, and the write-only API
-> and web UI. The playbook tasks for GKE come in part 4. Until then, only kind has the store.
+The store is on kind (`kind.yml --tags secrets`) and on GKE (Terraform `project_secrets` with `external_secrets`, and the
+playbook, see below).
 
 ### Set up the secret store (kind)
 
@@ -2677,6 +3362,52 @@ into the Secret `ps-<n>` in the agents namespace. Agent pods do not mount `ps-*`
    The column `READY` shows `True`.
 
 To turn the store off, set `SECRETS_STORE_ENABLED` to `false` in `kind.vars.yml`.
+
+### Set up the secret store (GKE)
+
+The GKE store uses the platform secrets setup of #381: set `external_secrets = true` in Terraform and
+`external_secrets.mode: external` in `instance.yml` first (see "Platform secrets in Secret Manager").
+
+1. Apply Terraform with `project_secrets = true` (the default with `external_secrets`). It makes two Google service
+   accounts. Both can only use Secret Manager secrets whose names start with `agentdev-ps-`. External Secrets
+   Operator reads values with `agentdev-sm-projsecrets`. The API writes values with `agentdev-api-secrets`, and it
+   cannot read them.
+2. Copy the output into `instance.yml`:
+
+   ```bash
+   terraform output project_secrets
+   ```
+
+   ```yaml
+   project_secrets:
+     reader_gsa: agentdev-sm-projsecrets@my-project.iam.gserviceaccount.com
+     api_gsa: agentdev-api-secrets@my-project.iam.gserviceaccount.com
+   ```
+
+3. Run the playbook. The role `external_secrets` installs External Secrets Operator and the rules; the playbook adds
+   the store `agentdev-secrets` and the credential broker.
+4. Make sure that the store is ready:
+
+   ```bash
+   kubectl -n coding-agents get secretstore agentdev-secrets
+   ```
+
+5. Check the whole path once, as the owner (the GKE half of the acceptance of #202). Add a test project secret in
+   mode `broker` for a running agent in the web UI, wait until its phase is `ready`, then make sure that the value
+   is not in the agent container. Type the value at the prompt; it is not stored in the shell history:
+
+   ```bash
+   read -rs VAL && printf '%s' "$VAL" | kubectl -n coding-agents exec -i agent-<name>-0 -c agent -- sh -c \
+     'v=$(cat); { env; cat /proc/[0-9]*/environ; } 2>/dev/null | tr "\0" "\n" | grep -cF -- "$v"; grep -rIlF -- "$v" / --exclude-dir=proc --exclude-dir=sys 2>/dev/null | head -3'
+   ```
+
+   The output must be `0` and nothing else. Then delete the test secret.
+
+Rotation adds a new Secret Manager version and destroys the previous one, so an old credential is not readable any
+more. If the API logs `previous version ... not destroyed`, destroy it by hand:
+`gcloud secrets versions destroy <n> --secret agentdev-ps-<name>`.
+
+To turn the store off, remove `project_secrets` from `instance.yml`.
 
 ### Add a project secret in the web UI
 
@@ -2769,6 +3500,55 @@ AGENTDEV_BROKER_TOKEN=$(cat "$AGENTDEV_BROKER_TOKEN_FILE") npm ci
 ```
 
 A new or removed broker secret restarts the broker once. A rotated value does not restart it.
+
+### Add a private npm registry for a project
+
+Use this procedure when the agents of one project must install packages from a private npm registry, for example
+GitHub Packages (#248). The agents of other projects cannot use the registry. No agent pod gets the registry token.
+
+1. Make a read-only token for the registry (for GitHub Packages: a token with `read:packages` only).
+2. Add a project secret in mode broker with `spec.broker.npmScope`, the npm scope of the private packages:
+
+   ```yaml
+   apiVersion: agentdev.dev/v1alpha1
+   kind: ProjectSecret
+   metadata: {name: acme-npm, namespace: coding-agents}
+   spec:
+     scope: project
+     project: acme/web            # the agents whose spec.repo is acme/web
+     mode: broker
+     broker: {upstream: "https://npm.pkg.github.com", npmScope: "@acme"}
+     description: GitHub Packages, read-only
+   ```
+
+3. Set the value as in "Add a project secret". Do not put the token in the YAML file.
+4. Make sure that each agent of the project is in the correct project (`spec.repo` of the Agent).
+
+The operator writes an npm configuration for each agent of the project (key `<agent>.npmrc` of the ConfigMap
+`agentdev-guides`). The agent pod mounts only its own key, as `/etc/agentdev/guide/npmrc`, and npm reads it as the
+global configuration (`NPM_CONFIG_GLOBALCONFIG`). For each scope, the file has two lines:
+
+```ini
+@acme:registry=http://credential-broker.coding-agents.svc.cluster.local:8080/s/acme-npm/
+//credential-broker.coding-agents.svc.cluster.local:8080/s/acme-npm/:_authToken=${AGENTDEV_BROKER_TOKEN}
+```
+
+npm replaces `${AGENTDEV_BROKER_TOKEN}` with the agent's projected broker token. The agent sets it from the token file
+for each npm call, as in "Use a secret through the broker":
+`AGENTDEV_BROKER_TOKEN=$(cat "$AGENTDEV_BROKER_TOKEN_FILE") npm ci`. The file does not contain a credential. Without
+the variable npm sends the literal text and the broker refuses the request (401). Packages that are
+not in a private scope continue to come from the default registry, or from the registry cache when it is on.
+
+Check: in the agent pod, `npm view @acme/<package> version` shows a version. The SecurityEvents show `broker-use`
+for the agent and the secret. An agent of a different project gets 403 (`broker-secret-denied`).
+
+Notes:
+
+- If two secrets for the same agent have the same `npmScope`, the first by name is used.
+- A new or removed scope reaches a running agent in about one minute (the ConfigMap volume is updated). A rotated
+  token does not need a restart.
+- The private packages are not cached. Each install goes through the broker to the registry.
+- On kind, `scripts/e2e-private-registry.sh` tests this procedure.
 
 ### Mode env
 
@@ -3329,6 +4109,17 @@ The render also writes the platform (Postgres, ContextForge, `obs-mcp`), authent
   CAUTION: The GitOps engine must install the External Secrets Operator and Stakater Reloader before these files.
   Use the chart versions of `infra/ansible/roles/external_secrets/defaults/main.yml`, with the same values as the role.
   The render does not write the two charts.
+- With `registry_proxy` set to `cluster` or `artifact_registry` (#615), the render writes the registry cache in
+  `registry-cache.yaml`. These are the same objects that `deploy.yml` applies: the gateway, the caches, the
+  NetworkPolicies and the ConfigMap `registry-proxy`. With `registry_proxy: off`, the render writes no registry cache
+  object. The GitOps engine removes the old objects when it prunes.
+  - With `platform.egress.fqdn: gke`, the egress of the caches is the FQDNNetworkPolicy `registry-cache`. The cluster
+    must serve the FQDNNetworkPolicy CRD (Terraform `enable_fqdn_network_policy`). With `none`, it is the
+    NetworkPolicy `registry-cache-web`.
+  - With `registry_proxy: cluster`, devpi reads its root password from the Secret `registry-cache-pypi`. With
+    `external_secrets.mode: playbook`, `SECRETS.md` lists it. With `external_secrets.mode: external`, the render
+    writes its ExternalSecret. The ExternalSecret reads the Secret Manager entry `registry-cache-pypi`, which
+    `infra/terraform` makes (#615). Apply `infra/terraform` before you give the output to the GitOps engine.
 
 NOTE: Without `platform`, `deploy.yml` operates as before: `egress_fqdn_policy` sets `platform.egress.fqdn`, and
 `deploy.yml` reads the API server addresses from the cluster. `deploy.yml` does not read the cluster to select a

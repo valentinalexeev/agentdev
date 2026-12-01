@@ -77,6 +77,27 @@ spec:
   only while the agent is idle (no job running), the same as other pod changes. The pod then restarts and the
   toolchain is installed again. A change to the spec waits for idle in the same way.
 
+**Amendment (#598): custom toolchains of the deployment instead of free-form steps.** The free-form `steps` above
+are replaced by declarative custom toolchains:
+
+- A deployment defines named toolchains in its instance config (Ansible `toolchains`, kind `operator_toolchains`),
+  which reaches the operator as the JSON environment variable `TOOLCHAINS`. An Agent names them in
+  `spec.toolchain.custom`. Neither the repository nor issue text can define or name one. A change needs a deploy,
+  not an agentdev release.
+- Each toolchain has pinned downloads (`tar`, `file` or `deb`, a SHA-256 per architecture or one for `all`), `path`
+  entries, `verify` commands, `env` and `allow` entries, and extra `hosts` for redirects. The install steps are
+  the script's own: no admin-written shell runs with the setup proxy credential. Unpacking and `verify` run
+  without it, the same rule as for presets (review of #537).
+- `deb` unpacks a Debian package with `dpkg-deb -x`: no root, no maintainer scripts, no dependencies. This covers
+  a single-binary tool such as `make` without `apt-get`, which stays rejected.
+- Hosts: every URL host and extra host must be in `SETUP_EGRESS_HOSTS`, the instance-wide setup ACL. So the setup
+  ACL stays one list for all agents, written by the administrator. A per-agent ACL is not needed. The setup client
+  is allowed before the forge-host deny, so `github.com` release downloads work.
+- The key covers the downloads, `path` and `verify`, so a change installs again. `env`, `allow` and `hosts` are
+  the operator's only.
+- A custom toolchain can not override a variable that agentdev or a preset sets, and a symlink out of the installed
+  tree is refused.
+
 ### D3. Toolchain cache
 
 Three layers. Each one is optional and falls back to the one below it.
@@ -156,6 +177,21 @@ with the same spec unpacks a cached entry in a few seconds. A wake of an existin
 2. D2 presets with D3 layer 1, including the read-only mount and the setup proxy credential.
 3. D2 free-form steps.
 4. D3 layer 2 (the operator store), then layer 3 together with #203.
+5. Executor toolchains (D5, #638), after layer 2 (#637).
+
+### D5. Toolchains for executors (#565)
+
+The presets `terraform`, `gcloud` and `awsCli` (#565 part 1) give an agent the command for `fmt`, `validate` and
+`init`. Plan and apply run in an executor. The owner accepted these decisions for executors (#565, 2026-11-30):
+
+- **One preset per executor.** `Executor.spec.toolchain` names exactly one preset and version, for example
+  `{preset: terraform, version: "1.17.2"}`. It is not a copy of `Agent.spec.toolchain`, because an executor runs one
+  tool.
+- **`Executor.spec.image` stays.** It is the fallback for a tool with no preset.
+- **Layer 2 only.** The plan and apply Jobs take the toolchain from the shared store (D3 layer 2, #637). They have no
+  agent volume, so there is no layer 1 install for them. This work (#638, milestone 1.5.0) starts after #637.
+- **Credentials and egress do not change.** `planCredentials`, `applyCredentials` and `egressHosts` of the executor
+  stay as they are. A preset adds no credential and no egress host to the Job.
 
 ## Consequences
 

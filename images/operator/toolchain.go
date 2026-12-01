@@ -12,7 +12,8 @@ package main
 // Setup egress (R10): the download hosts are open only with the setup proxy credential, Secret
 // agent-<name>-setup-proxy, which only the init container gets (like egress-forge-proxy for the forge sidecar). The
 // operator copies it from the instance's egress-setup-proxy. With presets only, the hosts are the same for every
-// agent, so one Squid ACL serves all; per-agent hosts come with free-form steps (ADR 0010 D4 step 3).
+// agent, so one Squid ACL serves all. The download hosts of custom toolchains (#598, toolchain_custom.go) are in the
+// same instance-wide list (SETUP_EGRESS_HOSTS), set by the administrator.
 
 import (
 	"context"
@@ -60,7 +61,7 @@ type download struct {
 type preset struct {
 	Name    string              `json:"name"`
 	Version string              `json:"version"`
-	Kind    string              `json:"kind"` // tar | rustup (images/worker/toolchain-install.sh)
+	Kind    string              `json:"kind"` // tar | rustup | zip | awscli (images/worker/toolchain-install.sh)
 	Arch    map[string]download `json:"arch"`
 	Bin     string              `json:"bin"`    // PATH entry below the toolchain, also for verify
 	Verify  []string            `json:"verify"` // must exit 0 after the install
@@ -71,6 +72,8 @@ type preset struct {
 
 // toolchainCatalogue: name -> version -> preset. Adding a version or a preset is an agentdev release. The SHA-256 values
 // are the ones published by go.dev and static.rust-lang.org; rustup-init 1.29.3 installs the pinned Rust toolchain.
+// The preset names are also in operator_preset_names (infra/ansible/roles/operator/defaults/main.yml):
+// TestAnsiblePresetNamesMatchCatalogue keeps the two in sync.
 var toolchainCatalogue = map[string]map[string]preset{
 	"go": {
 		"1.27.4": goPreset("1.27.4", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
@@ -81,6 +84,59 @@ var toolchainCatalogue = map[string]map[string]preset{
 	"rust": {
 		"1.100.0": rustPreset("1.100.0"),
 	},
+	// #565: infrastructure CLIs. terraform: the SHA256SUMS file signed by HashiCorp's key C874 011F 0AB4 0511 0D02 1055
+	// 3436 5D94 72D7 468F; gcloud: the values Google publishes for the same archives, computed again; aws-cli: the .sig
+	// of each zip checked with the AWS CLI key FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C, then hashed.
+	"terraform": {
+		"1.17.2": terraformPreset("1.17.2", "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b",
+			"858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c"),
+	},
+	"gcloud": {
+		"594.0.1": gcloudPreset("594.0.1", "8fc798fd0638428551f80277a568112d08afcf9cafd967d1cf39ae0918df2a1d",
+			"ab9d36381e5e1de6efb4969ffa71d5c9b4765b7d4a534542dcb0360c062fbbe6"),
+	},
+	"awsCli": {
+		"2.42.7": awsCLIPreset("2.42.7", "cee18910517b04198a454cc23c52c17181974f90f22a04b02b7d01d7935227ec",
+			"6258377c4517a9c8faee3df3402f3b7573288576be32676cebf84faa6720dc73"),
+	},
+}
+
+// presetOrder: the order of the presets in the spec and on PATH. A new preset goes last, so the key of an agent with
+// the older presets does not change.
+var presetOrder = []string{"go", "rust", "terraform", "gcloud", "awsCli"}
+
+// terraformPreset (#565): the single binary of the official zip in terraform/bin. Providers come from the agent's own
+// egress at terraform init, into its cache; the agent gets no cloud credentials from the preset.
+func terraformPreset(v, amd64, arm64 string) preset {
+	u := "https://releases.hashicorp.com/terraform/" + v + "/terraform_" + v + "_linux_"
+	return preset{Name: "terraform", Version: v, Kind: "zip", Bin: "terraform/bin", Verify: []string{"terraform", "version"},
+		Arch:  map[string]download{"amd64": {u + "amd64.zip", amd64}, "arm64": {u + "arm64.zip", arm64}},
+		hosts: []string{"releases.hashicorp.com"},
+		allow: []string{"Bash(terraform fmt:*)", "Bash(terraform validate:*)", "Bash(terraform init:*)", "Bash(terraform version:*)"},
+		env: map[string]string{"CHECKPOINT_DISABLE": "1", "TF_IN_AUTOMATION": "1",
+			"TF_PLUGIN_CACHE_DIR": "/state/cache/terraform/plugins"}}
+}
+
+// gcloudPreset (#565): the Google Cloud CLI archive (with its bundled Python) in gcloud/. The configuration directory is
+// in the agent's cache; the component manager does not check for updates.
+func gcloudPreset(v, amd64, arm64 string) preset {
+	u := "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-" + v + "-linux-"
+	return preset{Name: "gcloud", Version: v, Kind: "tar", Bin: "gcloud/bin", Verify: []string{"gcloud", "version"},
+		Arch:  map[string]download{"amd64": {u + "x86_64.tar.gz", amd64}, "arm64": {u + "arm.tar.gz", arm64}},
+		hosts: []string{"dl.google.com"},
+		allow: []string{"Bash(gcloud version:*)", "Bash(gcloud --version:*)"},
+		env: map[string]string{"CLOUDSDK_CONFIG": "/state/cache/gcloud", "CLOUDSDK_CORE_DISABLE_PROMPTS": "1",
+			"CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "1"}}
+}
+
+// awsCLIPreset (#565): the AWS CLI v2 bundle. The installer copies aws/dist to aws-cli/ and never runs aws/install.
+func awsCLIPreset(v, amd64, arm64 string) preset {
+	u := "https://awscli.amazonaws.com/awscli-exe-linux-"
+	return preset{Name: "awsCli", Version: v, Kind: "awscli", Bin: "aws-cli", Verify: []string{"aws", "--version"},
+		Arch:  map[string]download{"amd64": {u + "x86_64-" + v + ".zip", amd64}, "arm64": {u + "aarch64-" + v + ".zip", arm64}},
+		hosts: []string{"awscli.amazonaws.com"},
+		allow: []string{"Bash(aws --version:*)"},
+		env:   map[string]string{"AWS_PAGER": "", "AWS_CLI_AUTO_PROMPT": "off"}}
 }
 
 func goPreset(v, amd64, arm64 string) preset {
@@ -129,10 +185,13 @@ func ToolchainHosts() []string {
 
 var toolchainPathRE = regexp.MustCompile(`^\$TOOLCHAIN(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`)
 
-// presetsOf: the catalogue entries of the Agent, in a fixed order (go, rust). ok=false names the first unknown version.
+// presetsOf: the catalogue entries of the Agent, in a fixed order (presetOrder). ok=false names the first unknown version.
 func presetsOf(t *v1.AgentToolchain) ([]preset, string) {
 	var out []preset
-	for _, pv := range []struct{ name, version string }{{"go", t.Presets.Go}, {"rust", t.Presets.Rust}} {
+	versions := map[string]string{"go": t.Presets.Go, "rust": t.Presets.Rust, "terraform": t.Presets.Terraform,
+		"gcloud": t.Presets.GCloud, "awsCli": t.Presets.AWSCLI}
+	for _, name := range presetOrder {
+		pv := struct{ name, version string }{name, versions[name]}
 		if pv.version == "" {
 			continue
 		}
@@ -145,8 +204,9 @@ func presetsOf(t *v1.AgentToolchain) ([]preset, string) {
 	return out, ""
 }
 
-// toolchainValid is the operator's check behind the CRD rules (#499): "" when spec.toolchain is unset or valid.
-func toolchainValid(a *v1.Agent) string {
+// toolchainValid is the operator's check behind the CRD rules (#499): "" when spec.toolchain is unset or valid. cat is
+// the deployment's custom toolchains (#598).
+func toolchainValid(a *v1.Agent, cat map[string]*customToolchain) string {
 	t := a.Spec.Toolchain
 	if t == nil {
 		return ""
@@ -155,8 +215,12 @@ func toolchainValid(a *v1.Agent) string {
 	if msg != "" {
 		return msg
 	}
-	if len(ps) == 0 {
-		return "spec.toolchain.presets needs at least one preset"
+	cs, msg := customsOf(t, cat)
+	if msg != "" {
+		return msg
+	}
+	if len(ps)+len(cs) == 0 {
+		return "spec.toolchain needs at least one preset or custom toolchain"
 	}
 	if len(t.Path) > 10 {
 		return "spec.toolchain.path: more than 10 entries"
@@ -198,6 +262,9 @@ type toolchainSpec struct {
 	Epoch   int64    `json:"epoch"`
 	Path    []string `json:"path"`
 	Presets []preset `json:"presets"`
+	// Custom (#598): the deployment's toolchains the Agent names. Omitted when none, so the key of an agent with
+	// presets only does not change.
+	Custom []customSpec `json:"custom,omitempty"`
 }
 
 func (r *AgentReconciler) toolchainSpecJSON(a *v1.Agent, ps []preset, digest string) string {
@@ -210,7 +277,12 @@ func (r *AgentReconciler) toolchainSpecJSON(a *v1.Agent, ps []preset, digest str
 	if path == nil {
 		path = []string{}
 	}
-	b, _ := json.Marshal(toolchainSpec{V: 1, Image: r.D.WorkerImage, Digest: digest, Epoch: epoch, Path: path, Presets: ps})
+	if ps == nil {
+		ps = []preset{}
+	}
+	cs, _ := customsOf(a.Spec.Toolchain, r.D.Toolchains)
+	b, _ := json.Marshal(toolchainSpec{V: 1, Image: r.D.WorkerImage, Digest: digest, Epoch: epoch, Path: path, Presets: ps,
+		Custom: customSpecs(cs, r.D.Toolchains)})
 	return string(b)
 }
 
@@ -358,8 +430,9 @@ func (r *AgentReconciler) toolchainNextRefresh(a *v1.Agent) time.Duration {
 	return time.Second
 }
 
-// toolchainAllow: the allow entries of the Agent's presets (#499), added to CLAUDE_TOOLS_EXTRA.
-func toolchainAllow(a *v1.Agent) []string {
+// toolchainAllow: the allow entries of the Agent's presets (#499) and custom toolchains (#598), added to
+// CLAUDE_TOOLS_EXTRA.
+func toolchainAllow(a *v1.Agent, cat map[string]*customToolchain) []string {
 	if a.Spec.Toolchain == nil {
 		return nil
 	}
@@ -368,14 +441,19 @@ func toolchainAllow(a *v1.Agent) []string {
 	for _, p := range ps {
 		out = append(out, p.allow...)
 	}
+	cs, _ := customsOf(a.Spec.Toolchain, cat)
+	for _, n := range cs {
+		out = append(out, cat[n].Allow...)
+	}
 	return out
 }
 
 // imagePath is the worker image's PATH (node:24-bookworm-slim); the toolchain entries go in front of it.
 const imagePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// toolchainAgentEnv: TOOLCHAIN, PATH and the presets' variables for the agent container. Nothing without a toolchain.
-func toolchainAgentEnv(a *v1.Agent) []corev1.EnvVar {
+// toolchainAgentEnv: TOOLCHAIN, PATH (with the custom toolchains' entries, #598) and the presets' variables for the
+// agent container. Nothing without a toolchain. The custom toolchains' variables come last (withCustomEnv).
+func toolchainAgentEnv(a *v1.Agent, cat map[string]*customToolchain) []corev1.EnvVar {
 	if a.Spec.Toolchain == nil {
 		return nil
 	}
@@ -390,6 +468,12 @@ func toolchainAgentEnv(a *v1.Agent) []corev1.EnvVar {
 		path = append(path, cur+"/"+p.Bin)
 		for k, v := range p.env {
 			vars[k] = v
+		}
+	}
+	cs, _ := customsOf(a.Spec.Toolchain, cat)
+	for _, n := range cs {
+		for _, e := range cat[n].Path {
+			path = append(path, customDir(cur, n)+"/"+e)
 		}
 	}
 	out := []corev1.EnvVar{{Name: "TOOLCHAIN", Value: cur}, {Name: "PATH", Value: strings.Join(append(path, imagePath), ":")}}

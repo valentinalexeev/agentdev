@@ -47,11 +47,13 @@ type AgentSpec struct {
 	// +kubebuilder:validation:Maximum=500
 	// +optional
 	MaxTurns int32 `json:"maxTurns,omitempty"`
-	// Claude model of the agent's runs (`claude --model`, #564): an alias such as "opus" or "sonnet", or a full model
-	// name such as "claude-opus-5-5". Unset: the Claude Code CLI's own default for the credential, as before.
+	// Claude model of the agent's runs and the default of its chat sessions (`claude --model`, #564, #570): an alias
+	// (opus, sonnet, haiku, fable) or a full name of one of these families such as "claude-opus-5-5", optionally with
+	// the context suffix "[1m]", so the claude-proxy price table always has a multiplier for it. Unset: the Claude
+	// Code CLI's own default for the credential, as before.
 	// +optional
-	// +kubebuilder:validation:MaxLength=100
-	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9._:@\[\]-]*$`
+	// +kubebuilder:validation:MaxLength=80
+	// +kubebuilder:validation:Pattern=`^(opus|sonnet|haiku|fable|claude-(opus|sonnet|haiku|fable)(-[a-z0-9]+)*)(\[1m\])?$`
 	Model string `json:"model,omitempty"`
 	// Reasoning effort of the agent's runs (`claude --effort`, #564). Unset: the CLI's own default, as before.
 	// +optional
@@ -68,12 +70,25 @@ type AgentSpec struct {
 	// read-only to the agent. Unset: none, and the pod is as before.
 	// +optional
 	Toolchain *AgentToolchain `json:"toolchain,omitempty"`
+	// EgressHosts: hosts this agent's own container may reach through the agents' egress proxy (#599), in addition
+	// to the instance-wide list (EGRESS_HOSTS). No other agent gets them. Squid dstdomain form: "example.com" is that
+	// name only, ".example.com" the domain and every subdomain. The forge and setup hosts stay closed to the agent
+	// container even when listed, and so does the Claude API while the credential proxy is on (R64). Unset: the
+	// instance-wide list only, and the pod is as before.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^\.?([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)+[a-z]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:items:MaxLength=253
+	EgressHosts []string `json:"egressHosts,omitempty"`
 	// Diagnostics of the agent's jobs (#588). Unset: none, and the pod is as before.
 	// +optional
 	Diagnostics *AgentDiagnostics `json:"diagnostics,omitempty"`
 	// Retries of a job that the infrastructure stopped (#593). Unset: the defaults, and the pod is as before.
 	// +optional
 	Retries *AgentRetries `json:"retries,omitempty"`
+	// Whether the agent may merge its own pull requests (#578). Unset or mode off: never, as before (a person merges).
+	// +optional
+	Merge *AgentMerge `json:"merge,omitempty"`
 	// Stop when idle, woken by the router (#35). The router then owns replicas; resuming a paused agent starts it once.
 	// Default true (#181): an Agent without the field scales to zero; set false to keep it running.
 	// +kubebuilder:default=true
@@ -113,11 +128,20 @@ type AgentRetries struct {
 
 // AgentToolchain is the agent's toolchain (#499, ADR 0010 D2). Only the administrator sets it (the Agent object).
 // The init container toolchain installs it into /state/toolchain/<key> on the agent's volume; the agent container mounts
-// /state/toolchain read-only. Free-form steps come later (ADR 0010 D4 step 3).
+// /state/toolchain read-only. Custom toolchains of the deployment (#598) are defined in the operator's configuration.
+// +kubebuilder:validation:XValidation:rule="(has(self.presets) && (has(self.presets.go) || has(self.presets.rust) || has(self.presets.terraform) || has(self.presets.gcloud) || has(self.presets.awsCli))) || (has(self.custom) && size(self.custom) > 0)",message="spec.toolchain needs at least one preset or custom toolchain"
 type AgentToolchain struct {
 	// Preset versions. The operator accepts only the versions of its catalogue (a changed catalogue is an agentdev
 	// release); another version makes the Agent invalid.
-	Presets ToolchainPresets `json:"presets"`
+	// +optional
+	Presets ToolchainPresets `json:"presets,omitempty"`
+	// Custom toolchains by name (#598), for example "shell-tools". The deployment defines them in the operator's
+	// configuration (instance config toolchains, operator environment TOOLCHAINS), never the repository or issue text.
+	// A name the operator does not know makes the Agent invalid.
+	// +optional
+	// +kubebuilder:validation:MaxItems=10
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`
+	Custom []string `json:"custom,omitempty"`
 	// PATH entries for the agent container, below $TOOLCHAIN, for example "$TOOLCHAIN/bin"; no segment starts with a
 	// dot. The presets add their own.
 	// +optional
@@ -132,7 +156,6 @@ type AgentToolchain struct {
 }
 
 // ToolchainPresets: one version per preset (#499). An empty version: the preset is not installed.
-// +kubebuilder:validation:XValidation:rule="has(self.go) || has(self.rust)",message="spec.toolchain.presets needs at least one preset"
 type ToolchainPresets struct {
 	// Go, for example "1.27.4" (go.dev archive, sha256 pinned in the operator).
 	// +optional
@@ -142,6 +165,19 @@ type ToolchainPresets struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
 	Rust string `json:"rust,omitempty"`
+	// Terraform, for example "1.17.2" (releases.hashicorp.com zip, sha256 from HashiCorp's signed SHA256SUMS; #565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
+	Terraform string `json:"terraform,omitempty"`
+	// Google Cloud CLI (gcloud), for example "594.0.1" (dl.google.com archive, sha256 pinned; #565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
+	GCloud string `json:"gcloud,omitempty"`
+	// AWS CLI v2, for example "2.42.7" (awscli.amazonaws.com bundle, PGP signature checked before the sha256 was
+	// pinned; #565). Only v2.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^2\.[0-9]+\.[0-9]+$`
+	AWSCLI string `json:"awsCli,omitempty"`
 }
 
 // AgentToolchainStatus is the last report of the toolchain init container (#499), read from its termination message.
@@ -173,6 +209,31 @@ type AgentTools struct {
 	// +kubebuilder:validation:items:MaxLength=200
 	// +kubebuilder:validation:items:Pattern=`^[^\x00-\x1f\x7f,]+$`
 	Allow []string `json:"allow,omitempty"`
+}
+
+// AgentMerge lets the agent merge its own pull request once a person approved its exact head commit (#578). Only the
+// administrator sets it (the Agent object), never the repository or issue text. The forge sidecar checks the approval,
+// the checks and the protected paths itself, from the forge, at the moment of the merge (images/forge/merge.go).
+type AgentMerge struct {
+	// off: the agent never merges (default). gated: it merges its own PR (head agent/<name>/*) when an owner of
+	// approvers approved the head commit, every check passed and no change is requested. Always a merge commit (never
+	// squash or rebase: the merge method is not configurable). GitHub only.
+	// +kubebuilder:validation:Enum=off;gated
+	// +kubebuilder:default=off
+	Mode string `json:"mode"`
+	// Forge logins of the owners whose approval of the exact head commit allows the merge. Required with mode gated:
+	// an approval by anyone else (another collaborator with write access, an agent, a bot) never merges.
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
+	// +optional
+	Approvers []string `json:"approvers,omitempty"`
+	// Forge logins of the independent reviewers (#608). Required with mode gated: the merge also needs an unedited PR
+	// comment by one of them whose body starts with "Reviewer: OK at <sha>", sha the full current head commit. Never
+	// the agent's own login: the operator refuses it, and the sidecar ignores comments by the agent.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
+	// +optional
+	Reviewers []string `json:"reviewers,omitempty"`
 }
 
 // AgentPermission is the Claude Code permission mode of the agent (#500). Only the administrator sets it (the Agent
@@ -244,6 +305,8 @@ type AgentStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // Name becomes agent-<name> (StatefulSet, Service) and state-agent-<name>-0 (PVC): keep it a short DNS label.
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="agent name must be at most 40 characters"
+// agent-<name>-egress-proxy (own egress key, #599) must never be the Claude proxy key of another agent (agent-<x>-proxy).
+// +kubebuilder:validation:XValidation:rule="!self.metadata.name.endsWith('-egress')",message="agent name must not end with -egress"
 // Secrets are bound to the agent: its own token Secret only, and its own Claude Secret or the shared one. Another
 // agent's credentials can never be named, whoever may write Agents.
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.forgeSecret) || self.spec.forgeSecret == 'agent-' + self.metadata.name",message="spec.forgeSecret must be agent-<agent name>"

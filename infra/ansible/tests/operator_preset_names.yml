@@ -1,0 +1,23 @@
+---
+# Custom toolchain names (#565): the operator role refuses a custom toolchain that takes the name of a built-in
+# preset, and accepts any other name.
+# Run: ansible-playbook infra/ansible/tests/operator_preset_names.yml
+- name: Operator preset names (#565)
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the operator role defaults
+      ansible.builtin.include_vars: ../roles/operator/defaults/main.yml
+
+    - name: A normal name passes
+      ansible.builtin.include_tasks: ../roles/operator/tasks/preset_names.yml
+      vars: {operator_toolchains: {shell-tools: {}}}
+
+    - name: No custom toolchains pass
+      ansible.builtin.include_tasks: ../roles/operator/tasks/preset_names.yml
+      vars: {operator_toolchains: {}}
+
+    - name: Each reserved name fails
+      ansible.builtin.include_tasks: tasks/operator_preset_name_refused.yml
+      loop: [awsCli, gcloud, go, rust, terraform]
+      loop_control: {loop_var: reserved}

@@ -107,11 +107,11 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 		// blocks the pod (the loop then runs with the security rules only)
 		{Name: "guide", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: guidesCM}, Optional: ptr.To(true), DefaultMode: ptr.To[int32](0o444),
-			Items: []corev1.KeyToPath{{Key: n, Path: "guide.md"}}}}},
+			Items: []corev1.KeyToPath{{Key: n, Path: "guide.md"}, {Key: npmrcKey(n), Path: "npmrc"}}}}},
 		// drain (#174): the pod's own annotations, where the operator (or an admin) sets agentdev/drain
 		{Name: "podinfo", VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{DefaultMode: ptr.To[int32](0o444),
 			Items: []corev1.DownwardAPIVolumeFile{{Path: "annotations", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.annotations"}}}}}}}
-	p.Volumes = append(append(p.Volumes, r.proxyTokenVolumes()...), r.brokerTokenVolumes()...)
+	p.Volumes = append(append(append(p.Volumes, r.proxyTokenVolumes()...), r.brokerTokenVolumes()...), mergeAuditTokenVolumes(a)...)
 	forgeURL, publicURL := r.D.ForgeURL, r.D.ForgePublicURL
 	// forge credentials, only for the forge container: a Gitea token, or the GitHub App (#2) from the same per-agent
 	// Secret agent-<name> (so the CEL binding of R21 still holds)
@@ -144,6 +144,7 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 		tcMounts = []corev1.VolumeMount{toolchainMount()}
 		forgeMounts = append(forgeMounts, toolchainMount())
 	}
+	forgeMounts = append(forgeMounts, mergeAuditTokenMounts(a)...) // #608: forge only, never the agent container
 	common := []corev1.EnvVar{env("FORGE_URL", forgeURL), env("FORGE_USER", n), env("AGENT_NAME", n), env("REPO", a.Spec.Repo),
 		env("WAKE_FILE", "/state/agent-wake"), env("FORGE_API", "http://127.0.0.1:7070")}
 	// the kubelet creates a missing subPath directory as root; created here first, it belongs to the agent (uid 1000)
@@ -160,14 +161,15 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 			Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi"),
 				corev1.ResourceEphemeralStorage: resource.MustParse("64Mi")}},
 	}}
-	agentEnv := append(append(append(append([]corev1.EnvVar{}, common...), r.proxyEnv(false)...),
+	agentEnv := append(append(append(append([]corev1.EnvVar{}, common...), r.proxyEnv(a, false)...),
 		env("POLL_SECONDS", r.D.PollSeconds), env("MAX_CONCURRENT", fmt.Sprint(maxc)), env("MAX_TURNS", fmt.Sprint(maxTurns)), env("REVIEWER", r.D.Reviewer),
 		env("ROUTER_URL", routerURL(ns)),
 		env("SCALE_TO_ZERO", strconv.FormatBool(a.Spec.ScalesToZero())), env("APPROVALS", r.D.approvals()),
 		env("IDLE_SECONDS", r.D.IdleSeconds), env("BOTBOARD_URL", r.D.BotboardURL), env("FORGE_PUBLIC_URL", publicURL),
 		corev1.EnvVar{Name: "READY_ISSUE", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "agent-" + n + "-project"}, Key: "READY_ISSUE", Optional: ptr.To(true)}}},
-	), append(append(append(append(append(append(append(r.claudeProxyEnv(n), permissionEnv(a)...), toolsEnv(a)...), toolchainAgentEnv(a)...), modelEnv(a)...), diagnosticsEnv(a)...), retriesEnv(a)...), r.brokerEnv(n)...)...)
+	), append(append(append(append(append(append(append(append(r.claudeProxyEnv(n), permissionEnv(a)...), r.toolsEnv(a)...), toolchainAgentEnv(a, r.D.Toolchains)...), modelEnv(a)...), diagnosticsEnv(a)...), retriesEnv(a)...), mergeEnv(a)...), append(r.brokerEnv(n), r.npmrcEnv()...)...)...)
+	agentEnv = withCustomEnv(agentEnv, a, r.D.Toolchains)
 	// project secrets last, and never under a name rendered above: with duplicate names the kubelet uses the last
 	// entry, so a secret named like a platform variable (JOB_TIMEOUT, NO_PROXY) would override it (review of #272)
 	agentEnv = append(agentEnv, secretEnv(a, psecs, envNames(agentEnv))...)
@@ -187,7 +189,7 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 		VolumeMounts: append(append([]corev1.VolumeMount{{Name: "state", MountPath: "/state"}, {Name: "state", MountPath: "/home/node/.claude", SubPath: "claude"},
 			{Name: "usage", MountPath: "/etc/agentdev/usage", ReadOnly: true}, {Name: "guide", MountPath: "/etc/agentdev/guide", ReadOnly: true},
 			{Name: "podinfo", MountPath: "/etc/agentdev/pod", ReadOnly: true}}, tcMounts...), append(r.proxyTokenMounts(), r.brokerTokenMounts()...)...),
-		EnvFrom: r.claudeEnvFrom(a),
+		EnvFrom: append(r.claudeEnvFrom(a), registryProxyEnvFrom),
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m"), corev1.ResourceMemory: resource.MustParse("512Mi"),
 				corev1.ResourceEphemeralStorage: r.D.qty(r.D.AgentEphemeralRequest, defAgentEphemeralRequest)},
@@ -203,14 +205,14 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 		ImagePullPolicy:          corev1.PullPolicy(r.D.PullPolicy),
 		TerminationMessagePath:   corev1.TerminationMessagePathDefault,
 		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
-		Env: append(append(append(append([]corev1.EnvVar{}, common...), r.proxyEnv(true)...),
+		Env: append(append(append(append([]corev1.EnvVar{}, common...), r.proxyEnv(a, true)...),
 			env("ROUTER_URL", routerURL(ns)),
 			env("SELF_URL", fmt.Sprintf("http://agent-%s.%s.svc.cluster.local:8080/", n, ns)),
 			env("FORGE_KIND", forge), env("MIRROR_DIR", "/forge/repo.git"), env("USAGE_REPORTS", r.usageReports()),
 			env("APPROVALS", r.D.approvals()), env("APPROVALS_URL", r.D.ApprovalsURL), env("APPROVAL_TIMEOUT_MINUTES", r.D.ApprovalTimeout),
 			env("CLAUDE_PROXY_URL", r.D.ClaudeProxyURL), // #310: cost approvals read the job state from GET /status
 			secretKey("WAKE_TOKEN", forgeSecret, true), secretKey("REGISTER_TOKEN", forgeSecret, true),
-		), forgeCreds...),
+		), append(append(forgeCreds, mergeEnv(a)...), mergeAuditEnv(a)...)...),
 		// the router's wake calls land here; the agent container has no listener any more
 		Ports:        []corev1.ContainerPort{{Name: "webhook", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts: forgeMounts,
@@ -300,17 +302,18 @@ func toolsValid(a *v1.Agent) string {
 	return ""
 }
 
-// modelChars: spec.model, as the CRD pattern (#564): an alias or a full model name; never starts with a dash, so the
-// value cannot become a flag of claude.
-var modelChars = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@\[\]-]*$`)
+// modelChars: spec.model, as the CRD pattern (#564, #570): an alias (opus, sonnet, haiku, fable) or a full name of one
+// of these claude-proxy price families (images/credproxy/prices.go), optionally with the context suffix [1m]. A typo
+// is refused instead of counted at the highest multiplier, and the value never starts with a dash (never a flag).
+var modelChars = regexp.MustCompile(`^(opus|sonnet|haiku|fable|claude-(opus|sonnet|haiku|fable)(-[a-z0-9]+)*)(\[1m\])?$`)
 
 // effortLevels: the levels of `claude --effort` in the pinned Claude Code CLI (#564), as the CRD enum.
 var effortLevels = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true, "max": true}
 
 // modelValid is the operator's check behind the CRD rules (#564): "" when spec.model and spec.effort are unset or valid.
 func modelValid(a *v1.Agent) string {
-	if m := a.Spec.Model; m != "" && (len(m) > 100 || !modelChars.MatchString(m)) {
-		return "spec.model: longer than 100, or not a model name (letters, digits and ._:@[]-, not starting with -)"
+	if m := a.Spec.Model; m != "" && (len(m) > 80 || !modelChars.MatchString(m)) {
+		return "spec.model: longer than 80, or not opus, sonnet, haiku, fable or a claude-<family>-... name (optional [1m])"
 	}
 	if e := a.Spec.Effort; e != "" && !effortLevels[e] {
 		return "spec.effort: not one of low, medium, high, xhigh, max"
@@ -330,6 +333,59 @@ func modelEnv(a *v1.Agent) []corev1.EnvVar {
 		e = append(e, corev1.EnvVar{Name: "AGENT_EFFORT", Value: a.Spec.Effort})
 	}
 	return e
+}
+
+// mergeLoginRe: a GitHub login (the sidecar checks it again).
+var mergeLoginRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+
+// mergeValid is the operator's check behind the CRD enums (#578): "" when spec.merge is unset or valid.
+func mergeValid(a *v1.Agent) string {
+	m := a.Spec.Merge
+	if m == nil {
+		return ""
+	}
+	if m.Mode != "" && m.Mode != "off" && m.Mode != "gated" {
+		return "spec.merge.mode: not one of off, gated"
+	}
+	if m.Mode == "gated" && len(m.Approvers) == 0 {
+		return "spec.merge.approvers: mode gated needs the owner logins whose approval allows a merge"
+	}
+	if len(m.Approvers) > 20 {
+		return "spec.merge.approvers: at most 20"
+	}
+	for _, l := range m.Approvers {
+		if !mergeLoginRe.MatchString(l) {
+			return "spec.merge.approvers: not a forge login"
+		}
+	}
+	if m.Mode == "gated" && len(m.Reviewers) == 0 {
+		return "spec.merge.reviewers: mode gated needs the logins whose \"Reviewer: OK at <sha>\" line allows a merge"
+	}
+	if len(m.Reviewers) > 16 {
+		return "spec.merge.reviewers: at most 16"
+	}
+	for _, l := range m.Reviewers {
+		if !mergeLoginRe.MatchString(l) {
+			return "spec.merge.reviewers: not a forge login"
+		}
+		if strings.EqualFold(l, a.Name) { // the agent's forge login (FORGE_USER) is its name
+			return "spec.merge.reviewers: the agent's own forge login cannot be its reviewer"
+		}
+	}
+	return ""
+}
+
+// mergeEnv passes spec.merge (#578) to the forge sidecar and the worker as MERGE_MODE=gated and
+// MERGE_APPROVERS and MERGE_REVIEWERS (#608); the sidecar always merges with a merge commit (the loop asks the sidecar only after an owner approved, so other
+// reviews are no security event; the sidecar decides). Nothing with mode
+// off or unset, so the pod template of an agent without the field is unchanged (no restart on upgrade).
+func mergeEnv(a *v1.Agent) []corev1.EnvVar {
+	m := a.Spec.Merge
+	if m == nil || m.Mode != "gated" {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "MERGE_MODE", Value: "gated"}, {Name: "MERGE_APPROVERS", Value: strings.Join(m.Approvers, ",")},
+		{Name: "MERGE_REVIEWERS", Value: strings.Join(m.Reviewers, ",")}}
 }
 
 // diagnosticsEnv passes spec.diagnostics to the worker (#588): DIAG_RESOURCES=true and DIAG_INTERVAL_SECONDS turn on
@@ -361,8 +417,8 @@ func retriesEnv(a *v1.Agent) []corev1.EnvVar {
 // appends it to CLAUDE_TOOLS. Nothing without entries, so the pod template of an agent without the field is unchanged
 // (no restart on upgrade).
 // The allow entries of the toolchain presets (#499) come first.
-func toolsEnv(a *v1.Agent) []corev1.EnvVar {
-	extra := toolchainAllow(a)
+func (r *AgentReconciler) toolsEnv(a *v1.Agent) []corev1.EnvVar {
+	extra := toolchainAllow(a, r.D.Toolchains)
 	if a.Spec.Tools != nil {
 		extra = append(extra, a.Spec.Tools.Allow...)
 	}
@@ -440,7 +496,9 @@ func sameLayout(have, want []corev1.PersistentVolumeClaim) bool {
 //
 // forge: the forge sidecar's proxy URL carries the credential of Secret egress-forge-proxy (expanded by the kubelet,
 // never in the agent container); the proxy allows the forge hosts (GitHub) only with it, so they are the sidecar's.
-func (r *AgentReconciler) proxyEnv(forge bool) []corev1.EnvVar {
+// An agent with spec.egressHosts (#599): the agent container's proxy URL carries the agent's own credential (Secret
+// agent-<name>-egress-proxy, agent_egress.go), which opens its own hosts only. Without the field: no credential.
+func (r *AgentReconciler) proxyEnv(a *v1.Agent, forge bool) []corev1.EnvVar {
 	if r.D.EgressProxy == "" {
 		return nil
 	}
@@ -451,6 +509,10 @@ func (r *AgentReconciler) proxyEnv(forge bool) []corev1.EnvVar {
 		out = append(out, corev1.EnvVar{Name: "EGRESS_FORGE_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: forgeProxySecret}, Key: "password"}}})
 		proxy = strings.Replace(proxy, "://", "://forge:$(EGRESS_FORGE_KEY)@", 1)
+	} else if r.hasOwnEgress(a) {
+		out = append(out, corev1.EnvVar{Name: "AGENT_EGRESS_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: agentEgressSecretName(a.Name)}, Key: "password"}}})
+		proxy = strings.Replace(proxy, "://", "://agent-"+a.Name+":$(AGENT_EGRESS_KEY)@", 1)
 	}
 	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
 		out = append(out, corev1.EnvVar{Name: k, Value: proxy})
@@ -470,6 +532,9 @@ func (r *AgentReconciler) reloadSecrets(a *v1.Agent, forgeSecret string) string 
 	if r.D.EgressProxy != "" {
 		names = append(names, forgeProxySecret)
 	}
+	if r.hasOwnEgress(a) {
+		names = append(names, agentEgressSecretName(a.Name))
+	}
 	if r.D.ClaudeProxyURL != "" {
 		names = append(names, "agent-"+a.Name+"-proxy")
 	} else if a.Spec.ClaudeSecret != "" {
@@ -480,6 +545,13 @@ func (r *AgentReconciler) reloadSecrets(a *v1.Agent, forgeSecret string) string 
 
 // forgeProxySecret holds the forge sidecar's egress proxy credential (manifests/egress.yaml.tmpl, #65).
 const forgeProxySecret = "egress-forge-proxy"
+
+// registryProxyEnvFrom: the package manager settings of the registry cache (#203): npm_config_registry,
+// PIP_INDEX_URL, GOPROXY and so on, from the optional ConfigMap registry-proxy (Ansible role registry_cache). They are
+// URLs of the in-cluster gateway, never a credential. Without the ConfigMap the package managers use the public
+// registries through the egress proxy, as before. A changed ConfigMap reaches an agent at its next pod start.
+var registryProxyEnvFrom = corev1.EnvFromSource{ConfigMapRef: &corev1.ConfigMapEnvSource{
+	LocalObjectReference: corev1.LocalObjectReference{Name: "registry-proxy"}, Optional: ptr.To(true)}}
 
 // claudeEnvFrom: with the credential proxy (#66) the agent container gets no Claude Secret, only the optional MCP
 // token (#14). Without it, exactly one Claude credential per agent (#5), as before.
@@ -564,4 +636,39 @@ func (d Defaults) validateEphemeral() error {
 		return fmt.Errorf("FORGE_EPHEMERAL_LIMIT (%s) must be at least FORGE_MIRROR_LIMIT (%s): the git mirror counts against the forge sidecar's limit", limit.String(), mirror.String())
 	}
 	return nil
+}
+
+// Merge audit identity (#608, review of #641): the forge sidecar of a gated agent reports each merge and refusal to
+// POST /internal/merges/<agent> on the API with a projected token of the agent's service account, audience
+// agentdev-merge-audit, 10 minutes, renewed by the kubelet. Only the forge container mounts it (the agent container
+// shares the pod address, so the address alone cannot tell the sidecar from the model), and the API checks it with
+// TokenReview. Nothing without spec.merge gated, so the pod template of other agents is unchanged.
+const (
+	mergeAuditTokenVolume   = "merge-audit-token"
+	MergeAuditTokenDir      = "/var/run/secrets/agentdev/merge-audit"
+	mergeAuditTokenAudience = "agentdev-merge-audit"
+)
+
+func mergeAuditTokenVolumes(a *v1.Agent) []corev1.Volume {
+	if mergeEnv(a) == nil {
+		return nil
+	}
+	return []corev1.Volume{{Name: mergeAuditTokenVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+		DefaultMode: ptr.To[int32](0o444), // as the other projected tokens: the forge runs as uid 1001; only it mounts the volume
+		Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+			Audience: mergeAuditTokenAudience, ExpirationSeconds: ptr.To[int64](proxyTokenSeconds), Path: "token"}}}}}}}
+}
+
+func mergeAuditTokenMounts(a *v1.Agent) []corev1.VolumeMount {
+	if mergeEnv(a) == nil {
+		return nil
+	}
+	return []corev1.VolumeMount{{Name: mergeAuditTokenVolume, MountPath: MergeAuditTokenDir, ReadOnly: true}}
+}
+
+func mergeAuditEnv(a *v1.Agent) []corev1.EnvVar {
+	if mergeEnv(a) == nil {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "MERGE_AUDIT_TOKEN_FILE", Value: MergeAuditTokenDir + "/token"}}
 }

@@ -32,11 +32,28 @@
       non-empty list of IPv4 addresses when claude_proxy is on. Copy them from `terraform output platform` (#384).
     quiet: true
 
+# #570: a bad effort fails here, not late at the CRD apply. The model rule is tasks/model_check.yml (tasks/checks.yml).
+- name: Check the effort of the agents
+  ansible.builtin.assert:
+    that:
+      - t_efforts | difference(['low', 'medium', 'high', 'xhigh', 'max']) | length == 0
+    fail_msg: >-
+      claude_effort and agents[].effort: low, medium, high, xhigh, max (docs/admin.md). Found: {{ t_efforts
+      | difference(['low', 'medium', 'high', 'xhigh', 'max']) }}
+    quiet: true
+  vars:
+    t_efforts: >-
+      {{ ([claude_effort | default('', true)] + (agents | default([]) | map(attribute='effort', default='') | list))
+         | map('string') | select | list }}
+
 - name: Egress hosts as FQDNNetworkPolicy matches (agents' proxy and executor proxy)
   ansible.builtin.set_fact:
+    # the agents' proxy reaches the instance-wide list, the forge and setup hosts and every agent's own hosts
+    # (agents[].egress_hosts, #599); Squid gives each agent only its own
     egress_fqdn_matches: >-
       {{ lookup('ansible.builtin.template', playbook_dir ~ '/egress_fqdn.j2',
-         template_vars={'forge_egress_hosts': (forge_egress_hosts + forge_gitea_egress_hosts + setup_egress_hosts) | unique | list}) | from_yaml }}
+         template_vars={'egress_extra_hosts': (egress_extra_hosts + (agents | map(attribute='egress_hosts', default=[]) | flatten)) | unique | list,
+                        'forge_egress_hosts': (forge_egress_hosts + forge_gitea_egress_hosts + setup_egress_hosts) | unique | list}) | from_yaml }}
     exec_egress_fqdn_matches: >-
       {{ lookup('ansible.builtin.template', playbook_dir ~ '/egress_fqdn.j2', template_vars={'egress_hosts': executor_egress_all_hosts,
          'egress_extra_hosts': [], 'forge_egress_hosts': [], 'claude_proxy': false}) | from_yaml }}
@@ -94,6 +111,11 @@
       exec_egress_web: >-
         {{ (lookup('ansible.builtin.template', 'templates/render.j2', template_vars={'src': repo_root ~ '/manifests/executor-egress-web.yaml.tmpl',
            'values': {'EXEC_NS': exec_ns}, 'replace': []}) | from_yaml_all | list) if platform_fqdn == 'none' else [] }}
+      # SSH certificate authority (#204, ADR 0007): step-ca, idle until scripts/ssh-ca-init.sh made Secret step-ca
+      step_ca: >-
+        {{ lookup('ansible.builtin.template', 'templates/render.j2', template_vars={'src': repo_root ~ '/manifests/step-ca.yaml.tmpl',
+           'values': {'SSH_CA_NS': ssh_ca_ns, 'PLATFORM_NS': platform_ns, 'STEP_CA_IMAGE': step_ca_image}, 'replace': []})
+           | from_yaml_all | list }}
       exec_service_accounts: "{{ lookup('ansible.builtin.template', 'templates/executor-accounts.j2') | from_yaml }}"
       executors: "{{ lookup('ansible.builtin.template', 'templates/executors.j2') | from_yaml }}"
       claude_proxy: >-
@@ -106,11 +128,37 @@
                       'egress': [{'matches': [{'name': claude_proxy_upstream_host}], 'ports': [{'protocol': 'TCP', 'port': 443}]}]}}]
            if claude_proxy | bool and platform_fqdn == 'gke' else [] }}
       agents: "{{ lookup('ansible.builtin.template', 'templates/agents.j2') | from_yaml }}"
+      # project secrets (#202 part 4): Secret Manager store with its reader KSA, the no-pods policy, the broker
+      project_secrets: >-
+        {{ ((lookup('ansible.builtin.template', 'templates/render.j2', template_vars=vars_ps_store) | from_yaml_all | list)
+            if project_secrets_enabled | bool else [])
+           + ((lookup('ansible.builtin.template', 'templates/render.j2', template_vars=vars_broker) | from_yaml_all | list)
+              if project_secrets_broker | bool else []) }}
   vars:
+    vars_ps_store:
+      src: "{{ repo_root }}/manifests/secrets-store-gcp.yaml.tmpl"
+      values:
+        AGENTS_NS: "{{ agents_ns }}"
+        SECRETS_GSA: "{{ project_secrets.reader_gsa | default('') }}"
+        GCP_PROJECT: "{{ gcp_project }}"
+        GKE_LOCATION: "{{ gcp_zone }}"
+        GKE_CLUSTER: "{{ cluster_name }}"
+      replace: []
+    vars_broker:
+      src: "{{ repo_root }}/manifests/credential-broker.yaml.tmpl"
+      values:
+        AGENTS_NS: "{{ agents_ns }}"
+        CLAUDE_PROXY_IMAGE: "{{ credproxy_image }}"
+        IMAGE_PULL_POLICY: IfNotPresent
+        CREDENTIAL_BROKER_URL: "http://credential-broker.{{ agents_ns }}.svc.cluster.local:8080"
+        KUBE_API_EGRESS: >-
+          {{ lookup('ansible.builtin.template', 'templates/kube-api-egress.j2', template_vars={'kube_api_ips': platform_kube_api_ips})
+             | trim if project_secrets_broker | bool else '' }}
+      replace: []
     crd_paths: "{{ crd_files | map('regex_replace', '^', repo_root ~ '/images/operator/config/crd/') | list }}"
     crd_files: [agentdev.dev_agents.yaml, agentdev.dev_securityevents.yaml, agentdev.dev_approvals.yaml,
-                agentdev.dev_executors.yaml, agentdev.dev_executorruns.yaml, agentdev.dev_projectsecrets.yaml,
-                agentdev.dev_mcpprojects.yaml]
+                agentdev.dev_executors.yaml, agentdev.dev_executorruns.yaml, agentdev.dev_sshtargets.yaml,
+                agentdev.dev_projectsecrets.yaml, agentdev.dev_mcpprojects.yaml]
     router_docs: "{{ lookup('ansible.builtin.template', 'templates/render.j2', template_vars=vars_router) | from_yaml_all | list }}"
     vars_router:
       src: "{{ repo_root }}/manifests/router.yaml.tmpl"
@@ -142,7 +190,7 @@
         EGRESS_PROXY_IMAGE: "{{ egress_proxy_image }}"
       replace: []
     agent_egress_hosts: >-
-      {{ (egress_hosts + egress_extra_hosts) | reject('in', [claude_proxy_upstream_host] if claude_proxy | bool else []) | join(' ') }}
+      {{ (egress_hosts + egress_extra_hosts) | reject('in', agent_egress_drop) | join(' ') }}
     vars_operator:
       src: "{{ repo_root }}/manifests/operator.yaml.tmpl"
       values:
@@ -168,6 +216,14 @@
         EGRESS_PROXY: "http://egress-proxy.{{ agents_ns }}.svc.cluster.local:3128"
         # harness guide (#206): the same list as the agents' egress proxy, for the text only
         AGENT_EGRESS_HOSTS: "{{ agent_egress_hosts }}"
+        REGISTRY_PROXY: "{{ registry_proxy }}"   # harness guide (#206): names the registry cache (#203)
+        # harness guide (#206): obs-mcp offers server_checks (PROBE_URL), so the guide may list the checks
+        OBS_MCP_PROBES: "{{ ((obs_mcp.enabled | default(false) | bool) and (obs_mcp.server_checks | default(true) | bool)) | string | lower }}"
+        # custom toolchains (#598): the JSON as the content of a YAML double-quoted string (a JSON string without quotes);
+        # $ as \u0024, so a ${NAME} in a value is not replaced by templates/render.j2. Double-quoted: a folded scalar
+        # would keep both backslashes and the operator would read the text \u0024.
+        TOOLCHAINS: "{{ (toolchains | default({}) | to_json | replace('$', '\\u0024') | to_json)[1:-1] }}"
+        SETUP_EGRESS_HOSTS: "{{ setup_egress_hosts | join(' ') }}"
         SECURITY_PAUSE_AFTER: "{{ security.pause_after | default(5) }}"
         SECURITY_RETENTION_DAYS: "{{ security.retention_days | default(30) }}"
         SECURITY_MAX_PER_AGENT: "{{ security.max_per_agent | default(500) }}"
@@ -179,12 +235,15 @@
         AGENT_GRACE_SECONDS: "{{ rollout.grace_seconds | default(300) }}"
         DRAIN_MAX_MINUTES: "{{ rollout.drain_max_minutes | default(60) }}"
         EXEC_NS: "{{ exec_ns }}"
+        SSH_CA_NS: "{{ ssh_ca_ns }}"
         EXECUTOR_POLL_SECONDS: "{{ executor_poll_seconds }}"
         EXECUTOR_RETENTION_DAYS: "{{ executor_retention_days }}"
         EXECUTOR_APPLY_START_MINUTES: "{{ executor_apply_start_minutes }}"
         EXECUTOR_EGRESS_HOSTS: "{{ executor_egress_hosts | join(' ') }}"
         USAGE_FIVE_HOUR: "{{ usage.five_hour | default(80) }}"
         USAGE_WEEKLY: "{{ usage.weekly | default(90) }}"
+        PROBE_RATE_PER_MIN: "{{ probes.rate_per_min | default(20) }}"   # #205 probe catalogue
+        PROBE_RATE_BURST: "{{ probes.rate_burst | default(5) }}"
         TELEMETRY_OTLP_URL: "{{ telemetry.otlp_url | default('') }}"
         TELEMETRY_INSTANCE: "{{ telemetry.instance | default('agentdev') }}"
         TELEMETRY_SCRAPER_NS: "{{ telemetry.scraper_ns | default('gmp-system') }}"
@@ -197,14 +256,16 @@
           {{ (((ingress | default({})).forwarder | default({})).pod_selector | default({})).items()
              | map('join', '=') | join(',') }}
         FORWARDER_NOT_READY_MINUTES: "{{ (ingress | default({})).forwarder_not_ready_minutes | default(10) }}"
-        # scoped secrets store (#202): off until the External Secrets Operator tasks land (#202 part 4)
-        SECRETS_STORE: ""
+        # project secrets (#202 part 4): ProjectSecrets apply with the Secret Manager store, the broker serves them
+        SECRETS_STORE: "{{ 'agentdev-secrets' if project_secrets_enabled | bool else '' }}"
         SECRETS_REMOTE_PROPERTY: ""   # GCP Secret Manager: the payload is the value
-        CREDENTIAL_BROKER_URL: ""   # #202 part 4 deploys the broker on GKE
+        CREDENTIAL_BROKER_URL: >-
+          {{ ('http://credential-broker.' ~ agents_ns ~ '.svc.cluster.local:8080') if project_secrets_broker | bool else '' }}
         # MCP per project (#383): McpProject controller, admin login from Secret contextforge
         MCP_ADMIN_EMAIL: "{{ platform_cf_admin_email | default('admin@agentdev.dev') }}"
         MCP_ALLOWED_HOSTS: "{{ mcp_allowed_hosts | join(' ') }}"
         CLAUDE_PROXY_URL: "{{ ('http://claude-proxy.' + agents_ns + '.svc.cluster.local:8080') if claude_proxy | bool else '' }}"
+        CLAUDE_UPSTREAM_HOST: "{{ claude_proxy_upstream_host }}"
       replace: []
     vars_proxy:
       src: "{{ repo_root }}/manifests/claude-proxy.yaml.tmpl"

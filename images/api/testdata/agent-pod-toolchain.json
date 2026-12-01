@@ -29,6 +29,10 @@
             {
               "key": "alice",
               "path": "guide.md"
+            },
+            {
+              "key": "alice.npmrc",
+              "path": "npmrc"
             }
           ],
           "defaultMode": 292,
@@ -227,6 +231,12 @@
           {
             "secretRef": {
               "name": "agent-alice-mcp",
+              "optional": true
+            }
+          },
+          {
+            "configMapRef": {
+              "name": "registry-proxy",
               "optional": true
             }
           }

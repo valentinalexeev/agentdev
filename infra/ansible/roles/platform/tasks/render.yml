@@ -61,6 +61,9 @@
         OBS_MCP_MAX_OUTPUT: "{{ obs_mcp.max_output | default(16384) }}"
         OBS_MCP_RATE_PER_MIN: "{{ obs_mcp.rate_per_min | default(30) }}"
         OBS_MCP_RATE_BURST: "{{ obs_mcp.rate_burst | default(10) }}"
+        PROBE_URL: >-
+          {{ ('http://agentdev-probe.' + platform_ns + '.svc.cluster.local:8090')
+             if (obs_mcp.server_checks | default(true) | bool) else '' }}
       replace: []
 
 - name: Platform Secret names (values from deploy.yml or the external secrets, issue 381)

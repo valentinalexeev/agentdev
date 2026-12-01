@@ -71,3 +71,21 @@ output "platform" {
     ])
   }
 }
+
+output "project_secrets" {
+  description = "Google service accounts of the project secrets store (#202): copy into instance.yml `project_secrets`; null when off."
+  value = local.project_secrets ? {
+    reader_gsa = google_service_account.project_secrets_reader[0].email
+    api_gsa    = google_service_account.api_secrets[0].email
+  } : null
+}
+
+output "registry_proxy" {
+  description = "Values for instance.yml registry_proxy_artifact_registry (#203); null when registry_proxy is false."
+  value = length(google_artifact_registry_repository.proxy) == 0 ? null : {
+    service_account = google_service_account.registry_cache[0].email
+    npm             = "https://${var.region}-npm.pkg.dev/${var.project_id}/${google_artifact_registry_repository.proxy["npm"].repository_id}/"
+    pypi            = "https://${var.region}-python.pkg.dev/${var.project_id}/${google_artifact_registry_repository.proxy["pypi"].repository_id}/"
+    go              = "https://${var.region}-go.pkg.dev/${var.project_id}/${google_artifact_registry_repository.proxy["go"].repository_id}/"
+  }
+}

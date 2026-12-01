@@ -38,6 +38,8 @@ approvals: {enabled: false}                   # APPROVALS
 # kind_agents_max_turns: 40                   # MAX_TURNS
 # kind_agents_model: ""                       # claude --model (#564); empty: the CLI's default
 # kind_agents_effort: ""                      # claude --effort: low|medium|high|xhigh|max; empty: the CLI's default
+# kind_agents_retries: {}                    # per agent (#593, #616): {alice: {infrastructure: 4}}; empty: 2 retries
+# kind_agents_diagnostics: {}                # per agent (#588, #616): {alice: {resources: true, intervalSeconds: 60}}
 # kind_agents_scale_to_zero: true             # SCALE_TO_ZERO
 # kind_agents_wake_poll_seconds: 300          # WAKE_POLL_SECONDS
 # kind_agents_claude_proxy: true              # CLAUDE_PROXY (also operator_claude_proxy)
@@ -53,12 +55,20 @@ approvals: {enabled: false}                   # APPROVALS
 #                                             # EGRESS_HOSTS (also operator_egress_hosts)
 # kind_agents_egress_extra_hosts: []          # EGRESS_EXTRA_HOSTS (also operator_egress_extra_hosts)
 # kind_agents_forge_egress_hosts: [api.github.com, github.com]   # FORGE_EGRESS_HOSTS
+# kind_agents_agent_hosts: {}                 # own hosts per agent (#599): {alice: [objects.githubusercontent.com]}
+# kind_agents_merge: {}                       # gated merge per agent (#606, #608, GitHub only): {alice: {mode: gated,
+#                                             #   approvers: [owner-login], reviewers: [reviewer-login]}}
 # kind_agents_telemetry: {otlp_url: "", instance: agentdev, scraper_ns: monitoring,
 #   scraper_selector: {app.kubernetes.io/name: prometheus, app.kubernetes.io/component: server}}
 #                                             # TELEMETRY_* (also operator_telemetry)
 
 # ---- operator (tags operator, secrets) ----
+# operator_toolchains: {}                     # TOOLCHAINS: custom toolchains (#598, docs/admin.md "Give an agent a
+#                                             # custom toolchain"); agents name them in kind_agents_toolchain
+# kind_setup_egress_hosts: [dl.google.com, static.rust-lang.org, releases.hashicorp.com, awscli.amazonaws.com]
+#                                             # SETUP_EGRESS_HOSTS: also the custom download hosts
 # operator_exec_ns: agentdev-executors        # EXEC_NS
+# operator_ssh_ca_ns: agentdev-ssh-ca         # SSH_CA_NS (step-ca, #204; never the EXEC_NS)
 # operator_botboard_url: ""                   # BOTBOARD_URL
 # operator_poll_seconds: 20                   # POLL_SECONDS
 # operator_idle_seconds: 900                  # IDLE_SECONDS

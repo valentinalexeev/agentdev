@@ -265,6 +265,12 @@ variable "platform_extra_secret_ids" {
   default     = []
 }
 
+variable "project_secrets" {
+  description = "Project secrets (#202) with external_secrets: Google service accounts for External Secrets Operator (read) and the API (write-only), limited to Secret Manager secrets agentdev-ps-*. Copy `terraform output project_secrets` into instance.yml."
+  type        = bool
+  default     = true
+}
+
 variable "platform_namespace" {
   type    = string
   default = "agentdev-platform"
@@ -290,4 +296,14 @@ variable "forwarder_authkey_secret" {
   description = "Secret Manager id of the forwarder pre-auth key (ingress.forwarder.deploy.authkey_secret)."
   type        = string
   default     = "funnel-sidecar-authkey"
+}
+
+variable "registry_proxy" {
+  description = "Create Artifact Registry remote repositories (npm, PyPI, Go) as the agents' package cache (#203), a reader service account with IAM per repository, and its Workload Identity binding. Needs create_artifact_registry. Set the Ansible registry_proxy to artifact_registry to use them."
+  type        = bool
+  default     = false
+  validation {
+    condition     = !var.registry_proxy || var.create_artifact_registry
+    error_message = "registry_proxy needs create_artifact_registry = true. Without Artifact Registry use the in-cluster caches (Ansible registry_proxy: cluster)."
+  }
 }

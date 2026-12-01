@@ -4,7 +4,9 @@
 #
 # Input, from the operator only (the Agent object, never the repository or issue text):
 #   TOOLCHAIN_SPEC    canonical JSON: {"v":1,"image":..,"epoch":N,"path":[..],"presets":[{name,version,arch:{amd64:
-#                     {url,sha256},arm64:{..}},..}]}; kind, bin and verify are this script's own (preset_rules)
+#                     {url,sha256},arm64:{..}},..}],"custom":[..]}; kind, bin and verify of a preset are this script's own
+#                     (preset_rules). custom (#598): the deployment's toolchains, from the instance config through the
+#                     operator: {name,files:[{name,kind:tar|file|deb,strip,arch:{amd64|arm64|all:{url,sha256}}}],path,verify}
 #   TOOLCHAIN_EXPECT  "<key>:<manifest hash>" from Agent.status.toolchain of the last start; empty on the first one
 #   TOOLCHAIN_DIR     default /state/toolchain
 # Output: one JSON object in the termination message (/dev/termination-log), read by the operator into
@@ -67,8 +69,38 @@ preset_rules() {
       case "${ARCH}" in amd64) t=x86_64-unknown-linux-gnu;; *) t=aarch64-unknown-linux-gnu;; esac
       kind=rustup bin=cargo/bin verify=(cargo --version)
       url_ok="https://static.rust-lang.org/rustup/archive/1.29.3/${t}/rustup-init";;
+    terraform)  # #565: the official zip, one binary
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      kind=zip bin=terraform/bin verify=(env CHECKPOINT_DISABLE=1 terraform version)
+      url_ok="https://releases.hashicorp.com/terraform/$2/terraform_$2_linux_${ARCH}.zip";;
+    gcloud)     # #565: the Google Cloud CLI archive (google-cloud-sdk/, bundled Python), the tar kind
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      case "${ARCH}" in amd64) t=x86_64;; *) t=arm;; esac
+      kind=tar bin=gcloud/bin
+      verify=(env CLOUDSDK_CORE_DISABLE_PROMPTS=1 CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK=1 gcloud version)
+      url_ok="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-$2-linux-${t}.tar.gz";;
+    awsCli)     # #565: the AWS CLI v2 bundle; only aws/dist is used (kind awscli)
+      [[ "$2" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 1
+      case "${ARCH}" in amd64) t=x86_64;; *) t=aarch64;; esac
+      kind=awscli bin=aws-cli verify=(env AWS_PAGER= aws --version)
+      url_ok="https://awscli.amazonaws.com/awscli-exe-linux-${t}-$2.zip";;
     *) return 1;;
   esac
+}
+
+# safe_zip <file> <prefix>: every entry of the zip is a plain relative path (no absolute path, no "..", no backslash)
+# below <prefix>, and none is a symlink. unzip itself also refuses "..", this is the second check.
+safe_zip() {
+  local e
+  keyless unzip -Z1 "$1" >/dev/null 2>&1 || return 1
+  while IFS= read -r e; do
+    [[ "${e}" == "$2"* && "${e}" != /* && "${e}" != *\\* && ! "/${e}/" =~ /\.\.?/ ]] || return 1
+  done < <(keyless unzip -Z1 "$1")
+  # zipinfo: the first character of each entry line is its type; l is a symlink. Read the whole listing first: with
+  # pipefail, grep -q closing the pipe early would make the pipeline fail and the check pass.
+  local info
+  info=$(keyless unzip -Z "$1" 2>/dev/null) || return 1
+  ! grep -q '^l' <<<"${info}"
 }
 
 # keyless [env options] <cmd..>: run without the setup proxy credential and without any proxy (so without egress)
@@ -101,6 +133,18 @@ install_preset() {
   case "${kind}" in
     tar)    # an archive with one top directory, unpacked as <dir>/<name> (go: <dir>/go/bin/go)
       mkdir -p "${dir}/${name}" && keyless tar -xzf "${file}" -C "${dir}/${name}" --strip-components=1 --no-same-owner || { echo "${name}: unpack failed"; return 1; };;
+    zip)    # #565 terraform: the official zip, unpacked into <dir>/<name>/bin (only the binary is kept)
+      safe_zip "${file}" "" || { echo "${name}: the zip has an entry outside the toolchain or a symlink"; return 1; }
+      mkdir -p "${dir}/${name}/bin" && keyless unzip -q -o "${file}" "${name}" -d "${dir}/${name}/bin" \
+        && [[ -f "${dir}/${name}/bin/${name}" && ! -L "${dir}/${name}/bin/${name}" ]] \
+        && chmod 0755 "${dir}/${name}/bin/${name}" || { echo "${name}: unpack failed"; return 1; };;
+    awscli) # #565: the AWS CLI v2 bundle. Only aws/dist is copied to <dir>/aws-cli. aws/install never runs: it makes
+      # absolute symlinks (they would break when .tmp-<key> moves to <key>), and no downloaded script runs here.
+      safe_zip "${file}" "aws/" || { echo "${name}: the zip has an entry outside aws/ or a symlink"; return 1; }
+      local unz="${work}/unzip"
+      rm -rf "${unz}" && mkdir -p "${unz}" && keyless unzip -q "${file}" 'aws/dist/*' -d "${unz}" \
+        && [[ -d "${unz}/aws/dist" && ! -L "${unz}/aws/dist" && -f "${unz}/aws/dist/aws" ]] \
+        && cp -a "${unz}/aws/dist" "${dir}/aws-cli" && rm -rf "${unz}" || { echo "${name}: unpack failed"; return 1; };;
     rustup) # the official rustup-init (URL and sha256 checked above) with a pinned toolchain, profile minimal; homes
       # inside <dir>, no PATH changes. It fetches the toolchain from static.rust-lang.org through the setup proxy.
       # Review of #537: it runs in the private temporary directory (not /state, where a planted rust-toolchain.toml
@@ -119,9 +163,69 @@ install_preset() {
   echo "${name}: ${out}" >&2
 }
 
+# install_custom <json> <dir>: a custom toolchain of the deployment (#598) into <dir>/custom/<name>. Only the downloads
+# come from the spec (https, sha256 pinned; the setup proxy allows only the instance's setup hosts). The steps are this
+# script's own: tar unpacks into <file>/, file installs bin/<file>, deb unpacks into <file>/ with dpkg-deb -x (no
+# maintainer scripts). Unpacking and verify run without the setup proxy key, the same as for the presets (review of #537).
+install_custom() {
+  local c=$1 dir=$2 name base f fname kind strip url sum file out p v
+  local -a verify path
+  name=$(jq -r .name <<<"${c}")
+  [[ "${name}" =~ ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]] || { echo "custom: ${name} is not a toolchain name"; return 1; }
+  base="${dir}/custom/${name}"
+  local work="${TMPDIR:-/tmp}/custom-${name}"
+  mkdir -p "${base}" "${work}" || { echo "${name}: no directory"; return 1; }
+  while IFS= read -r f; do
+    fname=$(jq -r .name <<<"${f}"); kind=$(jq -r .kind <<<"${f}"); strip=$(jq -r '.strip // 0' <<<"${f}")
+    [[ "${fname}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$ && "${fname}" != bin ]] || { echo "${name}: ${fname} is not a file name"; return 1; }
+    [[ "${strip}" =~ ^[0-5]$ ]] || { echo "${name}/${fname}: strip ${strip} is not 0 to 5"; return 1; }
+    url=$(jq -r --arg a "${ARCH}" '(.arch[$a] // .arch.all).url // empty' <<<"${f}")
+    sum=$(jq -r --arg a "${ARCH}" '(.arch[$a] // .arch.all).sha256 // empty' <<<"${f}")
+    [[ -n "${url}" && "${sum}" =~ ^[0-9a-f]{64}$ ]] || { echo "${name}/${fname}: no download for ${ARCH}"; return 1; }
+    [[ "${url}" =~ ^https://[a-z0-9.-]+/[^[:space:][:cntrl:]]*$ ]] || { echo "${name}/${fname}: ${url} is not a plain https URL"; return 1; }
+    file="${work}/${fname}.download"
+    curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "${file}" "${url}" || { echo "${name}/${fname}: download failed: ${url}"; return 1; }
+    echo "${sum}  ${file}" | sha256sum -c --status - || { echo "${name}/${fname}: sha256 mismatch for ${url}"; return 1; }
+    case "${kind}" in
+      tar)  mkdir -p "${base}/${fname}" && keyless tar -xf "${file}" -C "${base}/${fname}" --strip-components="${strip}" \
+              --no-same-owner --no-same-permissions || { echo "${name}/${fname}: unpack failed"; return 1; };;
+      file) mkdir -p "${base}/bin" && cp "${file}" "${base}/bin/${fname}" && chmod 0755 "${base}/bin/${fname}" \
+              || { echo "${name}/${fname}: install failed"; return 1; };;
+      deb)  mkdir -p "${base}/${fname}" && keyless dpkg-deb -x "${file}" "${base}/${fname}" || { echo "${name}/${fname}: unpack failed"; return 1; };;
+      *)    echo "${name}/${fname}: kind ${kind} is not tar, file or deb"; return 1;;
+    esac
+    rm -f "${file}"
+  done < <(jq -c '.files[]' <<<"${c}")
+  # nothing in the tree may point outside it: an absolute link, or a relative one that leaves it, could lead the agent's
+  # read-only PATH to a file the agent can write
+  local l t rbase
+  rbase=$(realpath -m -- "${base}")
+  while IFS= read -r -d '' l; do
+    t=$(readlink "${l}")
+    [[ "${t}" != /* ]] || { echo "${name}: ${l#"${base}"/} is an absolute symlink to ${t}"; return 1; }
+    t=$(realpath -m -- "$(dirname "${l}")/${t}")
+    [[ "${t}" == "${rbase}"/* ]] || { echo "${name}: ${l#"${base}"/} points outside the toolchain"; return 1; }
+  done < <(find "${base}" -type l -print0)
+  path=()
+  while IFS= read -r p; do
+    [[ "${p}" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$ ]] || { echo "${name}: path ${p} is not below the toolchain"; return 1; }
+    path+=("${base}/${p}")
+  done < <(jq -r '.path // [] | .[]' <<<"${c}")
+  local vpath
+  vpath=$(IFS=:; echo "${path[*]}")
+  while IFS= read -r v; do
+    mapfile -t verify < <(jq -r '.[]' <<<"${v}")
+    [[ ${#verify[@]} -gt 0 && -n "${verify[0]}" ]] || { echo "${name}: an empty verify command"; return 1; }
+    out=$(cd "${work}" && keyless PATH="${vpath:+${vpath}:}${PATH}" TOOLCHAIN="${dir}" "${verify[@]}" 2>&1) \
+      || { echo "${name}: verify '${verify[*]}' failed: ${out: -500}"; return 1; }
+    echo "${name}: ${out:0:200}" >&2
+  done < <(jq -c '.verify // [] | .[]' <<<"${c}")
+}
+
 main() {
   [[ -n "${spec}" ]] || fail Invalid "TOOLCHAIN_SPEC is empty"
-  jq -e '.v == 1 and (.presets | type == "array")' <<<"${spec}" >/dev/null 2>&1 || fail Invalid "TOOLCHAIN_SPEC is not a v1 spec"
+  jq -e '.v == 1 and (.presets | type == "array") and ((.custom // []) | type == "array")' <<<"${spec}" >/dev/null 2>&1 \
+    || fail Invalid "TOOLCHAIN_SPEC is not a v1 spec"
   ARCH=$(arch) || fail Invalid "unsupported architecture $(uname -m)"
   key=$(printf '%s\n%s' "$(jq -cS . <<<"${spec}")" "${ARCH}" | sha256sum | cut -d' ' -f1)
   # a planted symlink must not redirect the install (or the read-only mount) somewhere else
@@ -158,6 +262,9 @@ main() {
   while IFS= read -r p; do
     msg=$(install_preset "${p}" "${tmp}") || fail StepFailed "${msg}"
   done < <(jq -c '.presets[]' <<<"${spec}")
+  while IFS= read -r p; do
+    msg=$(install_custom "${p}" "${tmp}") || fail StepFailed "${msg}"
+  done < <(jq -c '.custom // [] | .[]' <<<"${spec}")
   : > "${tmp}/.complete"
   chmod -R a-w,a+rX "${tmp}" 2>/dev/null
   chmod u+w "${tmp}"
@@ -173,7 +280,7 @@ main() {
     case "$(basename "${old}")" in "${key}"|current) continue;; esac
     chmod -R u+w "${old}" 2>/dev/null; rm -rf "${old}"
   done
-  report "${reason}" "toolchain ${key:0:12} installed: $(jq -r '[.presets[] | .name + " " + .version] | join(", ")' <<<"${spec}")"
+  report "${reason}" "toolchain ${key:0:12} installed: $(jq -r '[.presets[] | .name + " " + .version] + [.custom // [] | .[] | "custom " + .name] | join(", ")' <<<"${spec}")"
 }
 
 [[ "${BASH_SOURCE[0]}" != "$0" ]] || main "$@"

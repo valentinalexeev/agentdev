@@ -2,10 +2,16 @@
     (#5). Blocked agents (#27) stay stopped: the operator keeps agentdev/blocked StatefulSets at 0.
     agents[].permission (#500): {mode: auto, autoMode: {allow, softDeny, environment}}, the Agent's spec.permission;
     unset keeps dontAsk. agents[].tools (#496): {allow: [...]}, the Agent's spec.tools, added to the default tool
-    allow-list; unset or empty: the default only. agents[].toolchain (#499): {presets: {go, rust}, path, refresh}, the
-    Agent's spec.toolchain; unset: no toolchain. agents[].model, agents[].effort (#564), else the instance's
+    allow-list; unset or empty: the default only. agents[].toolchain (#499): {presets: {go, rust, terraform, gcloud, awsCli}, custom (#598),
+    path, refresh}, the Agent's spec.toolchain; unset: no toolchain. agents[].model, agents[].effort (#564), else the instance's
     claude_model and claude_effort: the Agent's spec.model and spec.effort; unset or empty: no field, the CLI's own
-    default. -#}
+    default. agents[].egress_hosts (#599): [host, ...] in Squid dstdomain form, the Agent's spec.egressHosts: hosts
+    only this agent may reach, on top of egress_hosts; unset or empty: no field, the instance-wide list only.
+    agents[].retries (#593, #616): {infrastructure}, agents[].diagnostics (#588, #616): {resources,
+    intervalSeconds}, each merged over the instance's agent_retries and agent_diagnostics (the agent's keys win): the
+    Agent's spec.retries and spec.diagnostics; unset or empty: no field, the pod template stays as before.
+    agents[].merge (#606, #608): {mode: off|gated, approvers: [login], reviewers: [login]}, the Agent's spec.merge
+    (tasks/agent_merge_checks.yml checks it first); unset or empty: no field. -#}
 {%- set out = [] -%}
 {%- for a in agents -%}
 {%-   set spec = {'repo': a.repos, 'forge': forge_kind,
@@ -27,6 +33,23 @@
 {%-   endif -%}
 {%-   if a.toolchain | default({}) -%}
 {%-     set _ = spec.update({'toolchain': a.toolchain}) -%}
+{%-   endif -%}
+{%-   if a.egress_hosts | default([]) -%}
+{%-     set _ = spec.update({'egressHosts': a.egress_hosts | list}) -%}
+{%-   endif -%}
+{%-   if a.merge | default({}) -%}
+{%-     set m = {'mode': a.merge.mode | default('off') | string} -%}
+{%-     if a.merge.approvers | default([]) -%}{%- set _ = m.update({'approvers': a.merge.approvers | list}) -%}{%- endif -%}
+{%-     if a.merge.reviewers | default([]) -%}{%- set _ = m.update({'reviewers': a.merge.reviewers | list}) -%}{%- endif -%}
+{%-     set _ = spec.update({'merge': m}) -%}
+{%-   endif -%}
+{%-   set retries = (agent_retries | default({}, true)) | combine(a.retries | default({}, true)) -%}
+{%-   if retries -%}
+{%-     set _ = spec.update({'retries': retries}) -%}
+{%-   endif -%}
+{%-   set diagnostics = (agent_diagnostics | default({}, true)) | combine(a.diagnostics | default({}, true)) -%}
+{%-   if diagnostics -%}
+{%-     set _ = spec.update({'diagnostics': diagnostics}) -%}
 {%-   endif -%}
 {%-   set _ = out.append({'apiVersion': 'agentdev.dev/v1alpha1', 'kind': 'Agent',
         'metadata': {'name': a.name, 'namespace': agents_ns}, 'spec': spec}) -%}
