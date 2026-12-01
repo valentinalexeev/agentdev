@@ -1,0 +1,16 @@
+---
+# One refused agents[] merge setting for tests/agent_merge.yml (included per case, so each one is checked).
+- name: Refuse agents {{ bad_agents | to_json }}
+  block:
+    - name: Try it
+      ansible.builtin.include_tasks: ../../tasks/agent_merge_checks.yml
+      vars:
+        agents: "{{ bad_agents }}"
+    - name: Not reached
+      ansible.builtin.fail:
+        msg: invalid agents[].merge accepted
+  rescue:
+    - name: Refused as expected
+      ansible.builtin.assert:
+        that: ansible_failed_task.name == 'Check the agents\' merge settings'
+        quiet: true

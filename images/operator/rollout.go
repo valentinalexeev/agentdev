@@ -66,8 +66,11 @@ func (c RolloutConfig) withDefaults() RolloutConfig {
 	return c
 }
 
-// templateVersion: the version of the agent template the operator renders now. Every setting in Defaults is in it.
+// templateVersion: the version of the agent template the operator renders now. Every setting in Defaults is in it,
+// except the custom toolchain catalogue (#598): defining a toolchain changes no pod by itself (only Agents that name it,
+// like any spec change), so it must not start a rollout of every agent.
 func (d Defaults) templateVersion() string {
+	d.Toolchains = nil
 	b, _ := json.Marshal(d) // map keys are sorted: stable
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])[:12]
@@ -204,7 +207,9 @@ func rolloutPending(a *v1.Agent, ver string) bool {
 }
 
 // templateVersionOf: the version the StatefulSet's template was rendered from ("" before #176).
-func templateVersionOf(s *appsv1.StatefulSet) string { return s.Spec.Template.Annotations[versionAnnotation] }
+func templateVersionOf(s *appsv1.StatefulSet) string {
+	return s.Spec.Template.Annotations[versionAnnotation]
+}
 
 func envDuration(k string, unit time.Duration, def time.Duration) time.Duration {
 	if n, err := strconv.Atoi(env(k, "")); err == nil && n > 0 {

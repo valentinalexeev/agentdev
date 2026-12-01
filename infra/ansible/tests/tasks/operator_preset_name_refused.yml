@@ -1,0 +1,17 @@
+---
+# tests/operator_preset_names.yml: one reserved name, next to a normal one, stops the run with the reserved message.
+- name: Refused reserved name {{ reserved }}
+  block:
+    - name: Run the check with {{ reserved }}
+      ansible.builtin.include_tasks: ../../roles/operator/tasks/preset_names.yml
+      vars: {operator_toolchains: "{{ {'shell-tools': {}, reserved: {}} }}"}
+    - name: Not reached
+      ansible.builtin.fail: {msg: "the role accepted the custom toolchain {{ reserved }}"}
+  rescue:
+    - name: The check stopped the run with the reserved message
+      ansible.builtin.assert:
+        that:
+          - "'reserved for a built-in preset' in ansible_failed_result.msg"
+          - "('operator_toolchains: ' ~ reserved ~ ' reserved') in ansible_failed_result.msg"
+        fail_msg: "unexpected failure: {{ ansible_failed_result.msg }}"
+        quiet: true

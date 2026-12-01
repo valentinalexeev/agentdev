@@ -4,6 +4,7 @@
 # by a writer gives work to the agent (issue timeline + collaborator permission), fail closed.
 #   bash images/worker/test/gitea.test.sh      (bash >= 4, jq)
 set -uo pipefail
+export FORGE_API=http://127.0.0.1:1   # #621: a closed port, never the forge sidecar of the pod this test may run in
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "${tmp}"' EXIT
 export FORGE_USER=alice REPO=o/r FORGE_URL=http://forge
@@ -55,4 +56,9 @@ out=$(failed_checks "{\"head\":{\"sha\":\"${sha}\"}}")
 check "failing and erroring statuses listed" "[[ \"\${out}\" == \$'- check ci/test: failure (2 tests failed)\n- check build: error' ]]"
 check "no check-runs call on Gitea" "! grep -q check-runs \"\${tmp}/calls\""
 check "bad sha: nothing asked" "[[ -z \$(failed_checks '{\"head\":{\"sha\":\"main\"}}') ]]"
+
+# #241 P5: the agent labels its own PR agent:<name> on Gitea too (body: label names)
+api() { echo "$1 $2 ${3:-}" >> "${tmp}/calls"; echo '[]'; }
+: > "${tmp}/calls"; label_own_pr 7
+check "own PR labelled agent:alice" "grep -qxF 'POST /repos/o/r/issues/7/labels {\"labels\":[\"agent:alice\"]}' \"\${tmp}/calls\""
 exit "${fail}"

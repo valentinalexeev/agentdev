@@ -261,3 +261,30 @@ func TestTemplateVersionFollowsSettings(t *testing.T) {
 	}
 	_ = appsv1.OnDeleteStatefulSetStrategyType
 }
+
+// #577 x #176: an agent held on its old template by the rollout is still stopped by a pause; the hold never keeps a
+// paused agent running and never starts it for the gate.
+func TestHeldAgentStillPauses(t *testing.T) {
+	r, c, _ := rolloutSetup(t)
+	r.Rollout.Canary = "bob"
+	reconcileAll(t, r)
+	if p := rolloutOf(t, c, "ann").Phase; p != RolloutWaiting {
+		t.Fatalf("ann: %q, want Waiting", p)
+	}
+	var a v1.Agent
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "ann"}, &a); err != nil {
+		t.Fatal(err)
+	}
+	a.Spec.Paused = true
+	if err := c.Update(context.Background(), &a); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t, r, "ann")
+	s := getSTS(t, c, "ann")
+	if s.Spec.Replicas == nil || *s.Spec.Replicas != 0 {
+		t.Fatalf("held and paused: replicas %v, want 0", s.Spec.Replicas)
+	}
+	if s.Annotations["agentdev/paused"] != "true" || imageOf(t, c, "ann") != "worker:dev" {
+		t.Fatalf("held and paused: annotations %v image %s", s.Annotations, imageOf(t, c, "ann"))
+	}
+}

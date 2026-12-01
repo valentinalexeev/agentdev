@@ -1,0 +1,37 @@
+# Validation of agents[].merge (#606, #608, tasks/agent_merge_checks.yml): valid settings pass; a gated agent without
+# approvers or reviewers, a bad login, too many logins, or the agent as its own reviewer is refused before render.
+# Run: ansible-playbook infra/ansible/tests/agent_merge.yml
+- name: Agents' merge settings (#608)
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Valid settings pass
+      ansible.builtin.include_tasks: ../tasks/agent_merge_checks.yml
+      vars:
+        agents:
+          - {name: alice, repos: o/a}
+          - {name: bob, repos: o/b, merge: {mode: "off"}}
+          - {name: carol, user: carol-bot, repos: o/c, merge: {mode: gated, approvers: [owner], reviewers: [rev-a, Rev-B]}}
+          - name: dave
+            repos: o/d
+            merge: {mode: gated, approvers: [owner], reviewers: "{{ range(16) | map('string') | map('regex_replace', '^', 'r') | list }}"}
+
+    - name: Refuse invalid settings
+      ansible.builtin.include_tasks: includes/agent_merge_refused.yml
+      loop:
+        - [{name: a, merge: {mode: always}}]
+        - [{name: a, merge: {mode: gated}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner]}}]
+        - [{name: a, merge: {mode: gated, reviewers: [rev]}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: []}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: "rev"}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: ["rev[bot]"]}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: ["rev,mallory"]}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: ["rev\n"]}}]
+        - [{name: a, merge: {mode: gated, approvers: ["owner[bot]"], reviewers: [rev]}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: [A]}}]
+        - [{name: a, user: a-bot, merge: {mode: gated, approvers: [owner], reviewers: [a-bot]}}]
+        - [{name: a, merge: {mode: gated, approvers: [owner], reviewers: "{{ range(17) | map('string') | map('regex_replace', '^', 'r') | list }}"}}]
+        - [{name: a, merge: gated}]
+      loop_control:
+        loop_var: bad_agents
