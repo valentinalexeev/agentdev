@@ -3304,8 +3304,8 @@ is in the secret store, never in the object.
 Names: the value of the ProjectSecret `<n>` is the store key `agentdev-ps-<n>`. External Secrets Operator copies it
 into the Secret `ps-<n>` in the agents namespace. Agent pods do not mount `ps-*` Secrets.
 
-> **Status:** part 1 of #202. This part adds the object, the store and the copy. The broker, the write-only API and
-> the playbook tasks for GKE come in the next parts. Until then, only kind has the store.
+The store is on kind (`kind.yml --tags secrets`) and on GKE (Terraform `project_secrets` with `external_secrets`, and the
+playbook, see below).
 
 ### Set up the secret store (kind)
 
@@ -3325,7 +3325,69 @@ into the Secret `ps-<n>` in the agents namespace. Agent pods do not mount `ps-*`
 
 To turn the store off, set `SECRETS_STORE_ENABLED` to `false` in `kind.vars.yml`.
 
-### Add a project secret (kind, before the API part)
+### Set up the secret store (GKE)
+
+The GKE store uses the platform secrets setup of #381: set `external_secrets = true` in Terraform and
+`external_secrets.mode: external` in `instance.yml` first (see "Platform secrets in Secret Manager").
+
+1. Apply Terraform with `project_secrets = true` (the default with `external_secrets`). It makes two Google service
+   accounts. Both can only use Secret Manager secrets whose names start with `agentdev-ps-`. External Secrets
+   Operator reads values with `agentdev-sm-projsecrets`. The API writes values with `agentdev-api-secrets`, and it
+   cannot read them.
+2. Copy the output into `instance.yml`:
+
+   ```bash
+   terraform output project_secrets
+   ```
+
+   ```yaml
+   project_secrets:
+     reader_gsa: agentdev-sm-projsecrets@my-project.iam.gserviceaccount.com
+     api_gsa: agentdev-api-secrets@my-project.iam.gserviceaccount.com
+   ```
+
+3. Run the playbook. The role `external_secrets` installs External Secrets Operator and the rules; the playbook adds
+   the store `agentdev-secrets` and the credential broker.
+4. Make sure that the store is ready:
+
+   ```bash
+   kubectl -n coding-agents get secretstore agentdev-secrets
+   ```
+
+5. Check the whole path once, as the owner (the GKE half of the acceptance of #202). Add a test project secret in
+   mode `broker` for a running agent in the web UI, wait until its phase is `ready`, then make sure that the value
+   is not in the agent container. Type the value at the prompt; it is not stored in the shell history:
+
+   ```bash
+   read -rs VAL && printf '%s' "$VAL" | kubectl -n coding-agents exec -i agent-<name>-0 -c agent -- sh -c \
+     'v=$(cat); { env; cat /proc/[0-9]*/environ; } 2>/dev/null | tr "\0" "\n" | grep -cF -- "$v"; grep -rIlF -- "$v" / --exclude-dir=proc --exclude-dir=sys 2>/dev/null | head -3'
+   ```
+
+   The output must be `0` and nothing else. Then delete the test secret.
+
+Rotation adds a new Secret Manager version and destroys the previous one, so an old credential is not readable any
+more. If the API logs `previous version ... not destroyed`, destroy it by hand:
+`gcloud secrets versions destroy <n> --secret agentdev-ps-<name>`.
+
+To turn the store off, remove `project_secrets` from `instance.yml`.
+
+### Add a project secret in the web UI
+
+You must have admin access to the repository on the forge, or be in the group `agentdev-admins`. For scope `agent`,
+the repository of the agent counts.
+
+1. Open the web UI and select **Secrets**.
+2. Select **Add a secret**.
+3. Type the name, select the scope and the mode, and type the upstream (mode `broker`) or the variable (mode `env`).
+4. Type the value and select **Save**.
+
+You cannot read the value after you save it. To change it, select **Replace value**. To remove the secret and its
+value, select **Remove**. The audit log records each change with your name, never the value.
+
+The same operations are in the API: `GET /api/secrets`, `POST /api/secrets`, `PUT /api/secrets/<name>/value` and
+`DELETE /api/secrets/<name>`. The API has no read access to the values (RBAC: create, update and delete only).
+
+### Add a project secret with kubectl (kind)
 
 1. Apply the ProjectSecret object:
 
@@ -3359,12 +3421,57 @@ To turn the store off, set `SECRETS_STORE_ENABLED` to `false` in `kind.vars.yml`
 To rotate the value, replace the Secret in step 2. To remove the project secret, delete the ProjectSecret object and
 then the Secret `agentdev-ps-<n>`.
 
+### Use a secret through the broker
+
+The credential broker (`credential-broker` in the agents namespace) is the credential proxy image in mode broker.
+`ansible-playbook infra/ansible/kind.yml -e @kind.vars.yml --tags secrets` starts it. The agent calls the broker in
+place of the upstream:
+
+| Upstream (`spec.broker.upstream`) | Base URL for the agent |
+|---|---|
+| `https://npm.pkg.github.com` | `$AGENTDEV_BROKER_URL/s/npm-registry/` |
+
+The agent authenticates with a projected token of its own service account `agent-<name>`, audience
+`credential-broker`. The kubelet writes it to the file `$AGENTDEV_BROKER_TOKEN_FILE` and renews it; it is valid for
+10 minutes, so read the file again for each call. The agent sends it as a Bearer token or as the password of basic
+auth. There is no long-lived key. The broker then does these steps:
+
+1. It checks the token with a TokenReview (audience `credential-broker`, namespace of the agents, service account
+   `agent-<name>`). A claude-proxy token or an expired token is refused with 401.
+2. It checks that the secret is in the scope of the agent. If not, it refuses with 403.
+3. It removes the credential headers of the agent and adds the value in `spec.broker.header` (default
+   `Authorization`), in the form `spec.broker.scheme` (`bearer`, `basic` or `raw`).
+4. It sends the request to the upstream, https only, and does not let the path leave the upstream base path.
+5. In text responses, it replaces the upstream base URL with its own, so that links in a registry index also go
+   through the broker.
+
+The harness guide of each agent lists the broker secrets that the agent can use. The broker records one
+SecurityEvent `broker-use` per agent, secret and hour, and one for each refusal (`broker-secret-denied`,
+`broker-token-invalid`, `broker-unknown-secret`, `broker-path`). The value is never in a log.
+
+Example for npm, in the project's `.npmrc` (the agent can write it). Set `AGENTDEV_BROKER_TOKEN` just before the
+call, because the token expires:
+
+```ini
+@myorg:registry=${AGENTDEV_BROKER_URL}/s/npm-registry/
+//credential-broker.coding-agents.svc.cluster.local:8080/s/npm-registry/:_authToken=${AGENTDEV_BROKER_TOKEN}
+```
+
+```bash
+AGENTDEV_BROKER_TOKEN=$(cat "$AGENTDEV_BROKER_TOKEN_FILE") npm ci
+```
+
+A new or removed broker secret restarts the broker once. A rotated value does not restart it.
+
 ### Mode env
 
 In mode `env`, the agent container gets the value as an environment variable. The model can read it and can write
 it into a comment or a commit. Use `env` only for a value that has no other path, for example the password of a test
 database. You must set `spec.env.riskAccepted: true`. Names such as `ANTHROPIC_*`, `GIT_*`, `PATH` and
-`HTTPS_PROXY` are not permitted.
+`HTTPS_PROXY` are not permitted. Only the agent container gets the variable. The forge sidecar gets the value as a read-only file and removes it
+from approval text (comments, the Approval object and the web UI), also after a rotation. A new or changed
+`env` secret restarts the agents in its scope. If two secrets set the same variable for an agent, the first by name
+is used.
 
 ### Rules in the cluster
 
