@@ -225,8 +225,9 @@ for a in x86_64 arm; do tar -czf "${tmp}/google-cloud-cli-1.0.0-linux-${a}.tar.g
 cp "${tmp}/google-cloud-cli-1.0.0-linux-x86_64.tar.gz" "${tmp}/google-cloud-cli-1.0.0-linux-arm.tar.gz"
 run "$(ispec gcloud 1.0.0 google-cloud-cli-1.0.0-linux-x86_64.tar.gz google-cloud-cli-1.0.0-linux-arm.tar.gz \
   "$(cs google-cloud-cli-1.0.0-linux-x86_64.tar.gz)" https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/)"; rc=$?
+gkey=$(rep key)
 check "gcloud installs with the tar kind into gcloud/ and verifies (#565)" \
-  "[[ ${rc} == 0 && -x '${TOOLCHAIN_DIR}/\$(rep key)/gcloud/bin/gcloud' ]] && grep -q 'Google Cloud SDK 1.0.0' '${tmp}/err'"
+  "[[ ${rc} == 0 && -x '${TOOLCHAIN_DIR}/${gkey}/gcloud/bin/gcloud' ]] && grep -q 'Google Cloud SDK 1.0.0' '${tmp}/err'"
 run 'not json'; rc=$?
 check "an invalid spec fails closed" "[[ ${rc} != 0 && \$(rep reason) == Invalid ]]"
 ln -s /etc "${TOOLCHAIN_DIR}/planted"
