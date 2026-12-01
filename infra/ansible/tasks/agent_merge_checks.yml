@@ -1,0 +1,39 @@
+---
+# #606, #608: agents[].merge becomes the Agent's spec.merge (the gated merge of the agent's own PR, docs/admin.md).
+# Refuse before render what the CRD and the operator refuse too: mode off or gated; gated needs approvers (1..20) and
+# reviewers (1..16), each a GitHub login; a reviewer is never the agent's own forge login (its name, or user).
+- name: Check the agents' merge settings
+  ansible.builtin.assert:
+    that:
+      - agents | map(attribute='merge', default={}) | reject('mapping') | list | length == 0
+      - _merges | map(attribute='mode', default='off') | reject('in', ['off', 'gated']) | list | length == 0
+      - _merges | map(attribute='approvers', default=[]) | reject('sequence') | list | length == 0
+      - _merges | map(attribute='approvers', default=[]) | select('string') | list | length == 0
+      - _merges | map(attribute='reviewers', default=[]) | reject('sequence') | list | length == 0
+      - _merges | map(attribute='reviewers', default=[]) | select('string') | list | length == 0
+      - _merges | map(attribute='approvers', default=[]) | map('length') | select('gt', 20) | list | length == 0
+      - _merges | map(attribute='reviewers', default=[]) | map('length') | select('gt', 16) | list | length == 0
+      - _logins | reject('string') | list | length == 0
+      - _logins | select('string') | select('search', '\s') | list | length == 0
+      - _logins | select('string') | reject('match', '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$') | list | length == 0
+      - _gated | map(attribute='merge.approvers', default=[]) | select('falsy') | list | length == 0
+      - _gated | map(attribute='merge.reviewers', default=[]) | select('falsy') | list | length == 0
+      - _own | length == 0
+    fail_msg: >-
+      agents[].merge: {mode: off or gated, approvers: [login], reviewers: [login]}; gated needs 1 to 20 approvers and
+      1 to 16 reviewers, each a GitHub login, and no reviewer may be the agent itself (#606, #608)
+    quiet: true
+  vars:
+    _merges: "{{ agents | map(attribute='merge', default={}) | select('mapping') | list }}"
+    _gated: "{{ agents | selectattr('merge', 'defined') | selectattr('merge', 'mapping') | selectattr('merge.mode', 'defined')
+                | selectattr('merge.mode', 'equalto', 'gated') | list }}"
+    _logins: >-
+      {{ (_merges | map(attribute='approvers', default=[]) | select('sequence') | reject('string') | sum(start=[]))
+         + (_merges | map(attribute='reviewers', default=[]) | select('sequence') | reject('string') | sum(start=[])) }}
+    _own: >-
+      {%- set o = [] -%}
+      {%- for a in agents if a.merge is defined and a.merge is mapping and a.merge.reviewers is defined
+            and a.merge.reviewers is sequence and a.merge.reviewers is not string -%}
+      {%- set me = [a.name | string | lower, (a.user | default(a.name)) | string | lower] -%}
+      {%- for r in a.merge.reviewers if r | string | lower in me -%}{%- set _ = o.append(a.name) -%}{%- endfor -%}
+      {%- endfor -%}{{ o }}

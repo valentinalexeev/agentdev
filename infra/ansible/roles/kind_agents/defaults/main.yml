@@ -49,6 +49,9 @@ kind_agents_agent_hosts: {}
 # retries of a job stopped by the infrastructure per agent (#593, #616): {alice: {infrastructure: 4}}; diagnostics per
 # agent (#588, #616): {alice: {resources: true, intervalSeconds: 60}}; an agent not named: no field (operator defaults)
 kind_agents_retries: {}
+# gated merge of the agent's own PR per agent (#606, #608): {alice: {mode: gated, approvers: [owner-login],
+# reviewers: [reviewer-login]}}, the Agent's spec.merge; an agent not named: no field (never merges)
+kind_agents_merge: {}
 kind_agents_diagnostics: {}
 kind_agents_scale_to_zero: true
 kind_agents_wake_poll_seconds: 300
