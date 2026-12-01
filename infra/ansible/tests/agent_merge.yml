@@ -12,7 +12,9 @@
           - {name: alice, repos: o/a}
           - {name: bob, repos: o/b, merge: {mode: "off"}}
           - {name: carol, user: carol-bot, repos: o/c, merge: {mode: gated, approvers: [owner], reviewers: [rev-a, Rev-B]}}
-          - {name: dave, repos: o/d, merge: {mode: gated, approvers: [owner], reviewers: "{{ range(16) | map('string') | map('regex_replace', '^', 'r') | list }}"}}
+          - name: dave
+            repos: o/d
+            merge: {mode: gated, approvers: [owner], reviewers: "{{ range(16) | map('string') | map('regex_replace', '^', 'r') | list }}"}
 
     - name: Refuse invalid settings
       ansible.builtin.include_tasks: includes/agent_merge_refused.yml

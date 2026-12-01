@@ -64,7 +64,7 @@
           - t_agents.erin.model == 'claude-opus-5-5'
           - t_agents.erin.effort == 'high'
 
-    - name: Only an agent with merge settings gets spec.merge (#606, #608)
+    - name: "Only an agent with merge settings gets spec.merge (#606, #608)"
       ansible.builtin.assert:
         that:
           - "'merge' not in t_agents.alice"
