@@ -55,6 +55,7 @@ approvals: {enabled: false}                   # APPROVALS
 #                                             # EGRESS_HOSTS (also operator_egress_hosts)
 # kind_agents_egress_extra_hosts: []          # EGRESS_EXTRA_HOSTS (also operator_egress_extra_hosts)
 # kind_agents_forge_egress_hosts: [api.github.com, github.com]   # FORGE_EGRESS_HOSTS
+# kind_agents_agent_hosts: {}                 # own hosts per agent (#599): {alice: [objects.githubusercontent.com]}
 # kind_agents_telemetry: {otlp_url: "", instance: agentdev, scraper_ns: monitoring,
 #   scraper_selector: {app.kubernetes.io/name: prometheus, app.kubernetes.io/component: server}}
 #                                             # TELEMETRY_* (also operator_telemetry)
@@ -64,6 +65,7 @@ approvals: {enabled: false}                   # APPROVALS
 #                                             # custom toolchain"); agents name them in kind_agents_toolchain
 # kind_setup_egress_hosts: [dl.google.com, static.rust-lang.org]   # SETUP_EGRESS_HOSTS: also the custom download hosts
 # operator_exec_ns: agentdev-executors        # EXEC_NS
+# operator_ssh_ca_ns: agentdev-ssh-ca         # SSH_CA_NS (step-ca, #204; never the EXEC_NS)
 # operator_botboard_url: ""                   # BOTBOARD_URL
 # operator_poll_seconds: 20                   # POLL_SECONDS
 # operator_idle_seconds: 900                  # IDLE_SECONDS

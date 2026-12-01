@@ -28,7 +28,7 @@
   changed_when: "'already present on all nodes' not in (operator_load.stdout ~ operator_load.stderr)"
   when: operator_kind_cluster | length > 0
 
-- name: "CRDs agents, securityevents, approvals, executors, executorruns, projectsecrets, mcpprojects (agentdev.dev)"
+- name: "CRDs agents, securityevents, approvals, executors, executorruns, sshtargets, projectsecrets, mcpprojects (agentdev.dev)"
   kubernetes.core.k8s:
     context: "{{ operator_context }}"
     src: "{{ repo_root }}/images/operator/config/crd/{{ item }}"
@@ -101,6 +101,9 @@
              | reject('in', ['api.anthropic.com'] if operator_claude_proxy | bool else [])
              | reject('in', registry_proxy_upstream_hosts | default([]) if registry_proxy | default('off') != 'off' else [])
              | join(' ') }}
+        REGISTRY_PROXY: "{{ registry_proxy | default('off') }}"   # harness guide (#206): names the registry cache (#203)
+        # harness guide (#206): obs-mcp offers server_checks (PROBE_URL), so the guide may list the checks
+        OBS_MCP_PROBES: "{{ ((obs_mcp.enabled | default(false) | bool) and (obs_mcp.server_checks | default(true) | bool)) | string | lower }}"
         # custom toolchains (#598): the JSON as the content of a YAML double-quoted string (a JSON string without quotes);
         # $ as \u0024, so a ${NAME} in a value is not replaced by templates/render.j2. Double-quoted: a folded scalar
         # would keep both backslashes and the operator would read the text \u0024.
@@ -117,12 +120,15 @@
         AGENT_GRACE_SECONDS: "{{ operator_rollout.grace_seconds }}"
         DRAIN_MAX_MINUTES: "{{ operator_rollout.drain_max_minutes }}"
         EXEC_NS: "{{ operator_exec_ns }}"
+        SSH_CA_NS: "{{ operator_ssh_ca_ns }}"
         EXECUTOR_POLL_SECONDS: "{{ operator_executor.poll_seconds }}"
         EXECUTOR_RETENTION_DAYS: "{{ operator_executor.retention_days }}"
         EXECUTOR_APPLY_START_MINUTES: "{{ operator_executor.apply_start_minutes }}"
         EXECUTOR_EGRESS_HOSTS: "{{ operator_executor_egress_hosts | join(' ') }}"
         USAGE_FIVE_HOUR: "{{ operator_usage.five_hour }}"
         USAGE_WEEKLY: "{{ operator_usage.weekly }}"
+        PROBE_RATE_PER_MIN: "{{ operator_probes.rate_per_min }}"   # #205 probe catalogue
+        PROBE_RATE_BURST: "{{ operator_probes.rate_burst }}"
         # telemetry (#196 D4): /metrics on 9464, NetworkPolicy from the scraper pods only
         TELEMETRY_OTLP_URL: "{{ operator_telemetry.otlp_url }}"
         TELEMETRY_INSTANCE: "{{ operator_telemetry.instance }}"
@@ -144,10 +150,11 @@
         MCP_ALLOWED_HOSTS: "{{ mcp_allowed_hosts | default([]) | join(' ') }}"
         CLAUDE_PROXY_URL: >-
           {{ ('http://claude-proxy.' ~ operator_agents_ns ~ '.svc.cluster.local:8080') if operator_claude_proxy | bool else '' }}
+        CLAUDE_UPSTREAM_HOST: "{{ claude_proxy_upstream_host | default('api.anthropic.com') }}"
       replace: []
   register: operator_applied
 
-- name: Executor egress (#135) - proxy and executor NetworkPolicy, and 80/443 for the proxy on kind
+- name: Executor egress (#135) - proxy and executor NetworkPolicy, 80/443 for the proxy on kind, and the SSH CA (#204)
   kubernetes.core.k8s:
     context: "{{ operator_context }}"
     definition: "{{ lookup('ansible.builtin.template', 'templates/render.j2', template_vars=item) | from_yaml_all | list }}"
@@ -157,6 +164,10 @@
       replace: []
     - src: "{{ repo_root }}/manifests/executor-egress-web.yaml.tmpl"
       values: {EXEC_NS: "{{ operator_exec_ns }}"}
+      replace: []
+    # SSH CA (#204): runs once scripts/ssh-ca-init.sh made Secret step-ca; until then the pod waits for the Secret
+    - src: "{{ repo_root }}/manifests/step-ca.yaml.tmpl"
+      values: {SSH_CA_NS: "{{ operator_ssh_ca_ns }}", PLATFORM_NS: "{{ operator_platform_ns }}", STEP_CA_IMAGE: "{{ operator_step_ca_image }}"}
       replace: []
   loop_control: {label: "{{ item.src | basename }}"}
 

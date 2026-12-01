@@ -13,6 +13,15 @@ rules:
 - apiGroups:
   - ""
   resourceNames:
+  - agentdev-drift
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - update
+- apiGroups:
+  - ""
+  resourceNames:
   - agentdev-guides
   resources:
   - configmaps
@@ -23,6 +32,15 @@ rules:
   - ""
   resourceNames:
   - agentdev-security-positions
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - update
+- apiGroups:
+  - ""
+  resourceNames:
+  - agentdev-snapshots
   resources:
   - configmaps
   verbs:
@@ -117,6 +135,15 @@ rules:
 - apiGroups:
   - ""
   resourceNames:
+  - egress-agent-proxy
+  resources:
+  - secrets
+  verbs:
+  - get
+  - update
+- apiGroups:
+  - ""
+  resourceNames:
   - egress-setup-proxy
   resources:
   - secrets
@@ -195,6 +222,7 @@ rules:
   resources:
   - executors
   - projectsecrets
+  - sshtargets
   verbs:
   - get
   - list
@@ -205,6 +233,7 @@ rules:
   - executors/status
   - mcpprojects/status
   - projectsecrets/status
+  - sshtargets/status
   verbs:
   - get
   - patch

@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,9 +32,10 @@ const (
 	// guideMaxBytes caps the guide: it is in the context of every run. Lists are cut before this is reached. With the
 	// defaults a guide is about 2 KB, so the one ConfigMap (1 MiB limit) holds several hundred agents; at the cap, about
 	// 170. Beyond that, split into one ConfigMap per agent (tracked in the docs, admin "See the harness guide").
-	guideMaxBytes = 6000
-	guideMaxHosts = 40
-	guideMaxExecs = 20
+	guideMaxBytes  = 6000
+	guideMaxHosts  = 40
+	guideMaxExecs  = 20 // executor lines
+	guideMaxChecks = 20 // probe (server check) lines, over all executors
 )
 
 // guideStatic is the same for every agent. It is versioned with the operator image; admins cannot edit it, so no
@@ -66,7 +68,9 @@ var (
 )
 
 // guideText renders the guide of agent a from trusted operator inputs only.
-func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
+// targets are the SSHTargets of EXEC_NS; the guide lists the checks of an executor only with a target that the probe
+// catalogue lists too.
+func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor, targets []v1.SSHTarget) string {
 	name := a.Name
 	if !guideWordRe.MatchString(name) {
 		name = "(unnamed)"
@@ -98,8 +102,12 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 	}
 
 	var hosts []string
-	for _, h := range strings.Fields(r.D.AgentEgressHosts) {
-		if guideHostRe.MatchString(h) && len(hosts) < guideMaxHosts {
+	var own []string // #599: the agent's own hosts (spec.egressHosts), only in this agent's guide
+	if r.hasOwnEgress(a) {
+		own = r.agentEgressHosts(a)
+	}
+	for _, h := range append(strings.Fields(r.D.AgentEgressHosts), own...) {
+		if guideHostRe.MatchString(h) && !slices.Contains(hosts, h) && len(hosts) < guideMaxHosts {
 			hosts = append(hosts, h)
 		}
 	}
@@ -110,6 +118,11 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 		b.WriteString("- Egress: only in-cluster services; no outside host is allowed.\n")
 	default:
 		fmt.Fprintf(&b, "- Egress allowed to (a leading dot means the domain and its subdomains): %s.\n", strings.Join(hosts, " "))
+	}
+	// registry cache (#203): the package manager settings are already in the environment (ConfigMap registry-proxy)
+	if r.D.RegistryProxy == "cluster" || r.D.RegistryProxy == "artifact_registry" {
+		b.WriteString("- Packages: npm, pip, uv and go use the agentdev registry cache; the settings are already in your " +
+			"environment. Install packages as usual. Do not change the registry settings or download packages with curl.\n")
 	}
 
 	var lines []string
@@ -141,6 +154,35 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 		b.WriteString("- No executor acts on this repository: infrastructure changes are not applied automatically.\n")
 	}
 
+	// probe catalogue (#205): the read-only checks of the executors of this repository, through obs-mcp. Listed only
+	// when obs-mcp offers the tools (ServerChecks) and the executor has a target that the catalogue lists (probeListed)
+	var checks []string
+	for _, e := range execs {
+		if !r.D.ServerChecks || e.Spec.Repo != a.Spec.Repo || !guideWordRe.MatchString(e.Name) ||
+			!slices.ContainsFunc(targets, func(t v1.SSHTarget) bool { return probeListed(&t, &e) }) {
+			continue
+		}
+		for _, pr := range e.Spec.Probes {
+			if !guideWordRe.MatchString(pr.Name) {
+				continue
+			}
+			l := fmt.Sprintf("  - %s (executor %s)", pr.Name, e.Name)
+			if pr.Sensitive {
+				l += ", needs an approval"
+			}
+			checks = append(checks, l+".")
+		}
+	}
+	sort.Strings(checks)
+	if len(checks) > guideMaxChecks {
+		checks = checks[:guideMaxChecks]
+	}
+	if len(checks) > 0 {
+		b.WriteString("- Server facts: use the MCP tools server_checks (list) and server_check (run) of obs-mcp. " +
+			"Do not use ssh, curl or /proc for facts about a server. Checks:\n")
+		b.WriteString(strings.Join(checks, "\n") + "\n")
+	}
+
 	out := b.String()
 	if len(out) > guideMaxBytes { // lists are capped above; this is the last line of defence
 		out = out[:guideMaxBytes]
@@ -149,6 +191,18 @@ func (r *AgentReconciler) guideText(a *v1.Agent, execs []v1.Executor) string {
 		}
 	}
 	return out
+}
+
+// sshTargets lists the SSHTargets of EXEC_NS for the guide's checks; none when the checks are off.
+func (r *AgentReconciler) sshTargets(ctx context.Context) ([]v1.SSHTarget, error) {
+	if r.D.ExecNS == "" || !r.D.ServerChecks {
+		return nil, nil
+	}
+	var l v1.SSHTargetList
+	if err := r.List(ctx, &l, client.InNamespace(r.D.ExecNS)); err != nil {
+		return nil, err
+	}
+	return l.Items, nil
 }
 
 // executorsFor lists the Executors whose repository is a's (EXEC_NS); none when executors are off.
