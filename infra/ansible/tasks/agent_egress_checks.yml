@@ -33,4 +33,8 @@
       {% set p = _claude.split('.') %}{% set o = [_claude] %}{% for i in range(p | length) %}{% set _ = o.append('.' ~ p[i:] | join('.')) %}{% endfor %}{{ o }}
     # #625: with the registry cache on, the same cover list for each public registry it replaces
     _registry_covers: >-
-      {% set o = [] %}{% if registry_proxy | default('off') != 'off' %}{% for u in registry_proxy_upstream_hosts | default([]) %}{% set p = u.split('.') %}{% set _ = o.append(u) %}{% for i in range(p | length) %}{% set _ = o.append('.' ~ p[i:] | join('.')) %}{% endfor %}{% endfor %}{% endif %}{{ o }}
+      {%- set o = [] -%}
+      {%- for u in (registry_proxy_upstream_hosts | default([]) if registry_proxy | default('off') != 'off' else []) -%}
+      {%- set p = u.split('.') -%}{%- set _ = o.append(u) -%}
+      {%- for i in range(p | length) -%}{%- set _ = o.append('.' ~ p[i:] | join('.')) -%}{%- endfor -%}
+      {%- endfor -%}{{ o }}
