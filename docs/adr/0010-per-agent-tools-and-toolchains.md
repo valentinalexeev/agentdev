@@ -2,7 +2,8 @@
 
 - **Status:** proposed
 - **Date:** 2026-11-24
-- **Issues:** #496 (tool allow-list), #499 (toolchain setup), #526 (1.3.0 tracking), #203 (registry caches)
+- **Issues:** #496 (tool allow-list), #499 (toolchain setup), #526 (1.3.0 tracking), #203 (registry caches),
+  #565 (infrastructure CLI presets, executor toolchains)
 - **Related:** ADR 0003 D3 (caching proxies; this ADR extends it for crates), ADR 0008 (security review),
   docs/security.md R10, R97, R101, docs/threat-model.md V6
 
@@ -177,6 +178,36 @@ with the same spec unpacks a cached entry in a few seconds. A wake of an existin
 2. D2 presets with D3 layer 1, including the read-only mount and the setup proxy credential.
 3. D2 free-form steps.
 4. D3 layer 2 (the operator store), then layer 3 together with #203.
+5. Executor toolchains (D5), after D3 layer 2. Planned for 1.5.0 in its own issue.
+
+### D5. Infrastructure CLI presets and executor toolchains (#565)
+
+**Presets.** `terraform`, `gcloud` and `aws-cli` are presets like `go` and `rust` (Agent field
+`spec.toolchain.presets.terraform`, `.gcloud`, `.awsCli`). Each has its own install kind in the init container:
+
+- `terraform`: `zip`. The official zip from `releases.hashicorp.com` holds the single binary; it is unpacked into
+  `terraform/bin`.
+- `gcloud`: `tar`, the same as `go`. The official archive from `dl.google.com` has one top directory with `bin/gcloud`
+  and a bundled Python.
+- `aws-cli`: `awscli`, version 2 only. The bundle from `awscli.amazonaws.com` is unpacked in the temporary directory,
+  and only its self-contained `aws/dist` is copied, with relative links in `bin`. The bundle's `aws/install` never
+  runs: it is a script from the download, and its links are absolute, so they would break when `.tmp-<key>` moves to
+  `<key>`.
+
+A version goes into the catalogue only after the archive is checked against the vendor's signed checksums
+(HashiCorp's signed `SHA256SUMS`, Google's published SHA-256, the AWS CLI PGP signature), for amd64 and arm64. The
+download host goes into the setup egress hosts in the same change. Until then the catalogue has no version of these
+presets, and `ToolchainHosts` does not list their hosts.
+
+**Executors** (owner, 2026-11-30, on #565):
+
+- An `Executor` names exactly one preset (`spec.toolchain`), not a copy of `Agent.spec.toolchain`, because an
+  executor runs one tool.
+- `Executor.spec.image` stays as the fallback for tools that have no preset.
+- Plan and apply Jobs are one-shot and have no persistent volume, so D3 layer 1 does not apply. They use only the
+  shared store (D3 layer 2): they fetch the entry of their key, or wait for the build Job on a miss.
+- `planCredentials`, `applyCredentials` and `egressHosts` do not change. Only the build Job gets the setup proxy
+  credential.
 
 ## Consequences
 
