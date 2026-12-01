@@ -26,8 +26,9 @@ rules:   # same rules as the generated images/operator/config/rbac/role.yaml, sc
 - {apiGroups: [""], resources: [configmaps], verbs: [create]}   # create cannot be narrowed by name
 - {apiGroups: [""], resources: [configmaps], resourceNames: [agentdev-security-positions], verbs: [get, update]}
 # approvals (#67, #69): create from the forge sidecar's request line and for executor applies, prune; the decision
-# (status) is the API's only
-- {apiGroups: [agentdev.dev], resources: [approvals], verbs: [get, list, watch, create, delete]}
+# (status) is the API's only. update: a probe approval is marked consumed (annotation, #618); the spec is immutable
+# (CRD rule) and the status is a subresource, so update cannot change what was approved or the decision
+- {apiGroups: [agentdev.dev], resources: [approvals], verbs: [get, list, watch, create, update, delete]}
 # subscription usage limits (#93): state and pauses (written), thresholds set through the API (read only)
 - {apiGroups: [""], resources: [configmaps], resourceNames: [agentdev-usage], verbs: [get, update]}
 - {apiGroups: [""], resources: [configmaps], resourceNames: [agentdev-usage-settings], verbs: [get]}
