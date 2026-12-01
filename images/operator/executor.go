@@ -53,7 +53,7 @@ import (
 // +kubebuilder:rbac:groups=agentdev.dev,resources=executors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentdev.dev,resources=executors/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentdev.dev,resources=executorruns;executorruns/status,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=agentdev.dev,resources=approvals,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=agentdev.dev,resources=approvals,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
 // Executor forge tokens: get exec-<name>-forge by name. controller-gen merges every marker into one ClusterRole

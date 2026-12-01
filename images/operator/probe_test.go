@@ -147,6 +147,48 @@ func TestProbeSensitive(t *testing.T) {
 	}
 }
 
+// #618: the approval itself is marked consumed, so deleting its run does not make it usable again.
+func TestProbeApprovalConsumedAfterRunDeleted(t *testing.T) {
+	x, s, calls := probeEnv(t)
+	ctx := context.Background()
+	req := probeRequest{Target: "web1", Check: "journal", Args: []string{"nginx.service"}}
+	if a := s.Check(ctx, req); a.Status != "pending" {
+		t.Fatalf("first call %+v", a)
+	}
+	var l v1.ApprovalList
+	_ = x.c.List(ctx, &l)
+	name := l.Items[0].Name
+	x.decide(t, name, "allowed", nil)
+	a := s.Check(ctx, req)
+	if a.Status != "ok" || len(*calls) != 1 {
+		t.Fatalf("approved call %+v", a)
+	}
+	var ap v1.Approval
+	if err := x.c.Get(ctx, client.ObjectKey{Namespace: s.P.C.AgentsNS, Name: name}, &ap); err != nil {
+		t.Fatal(err)
+	}
+	if ap.Annotations[probeConsumedAnnotation] != a.Run {
+		t.Fatalf("approval not marked consumed: %v", ap.Annotations)
+	}
+	r := x.run(t, a.Run)
+	if err := x.c.Delete(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if a := s.Check(ctx, req); a.Status != "pending" || len(*calls) != 1 {
+		t.Fatalf("approval reused after its run was deleted: %+v", a)
+	}
+	// the run path refuses a consumed approval too (a caller that passed the list check before the mark)
+	var e v1.Executor
+	var tg v1.SSHTarget
+	_ = x.c.Get(ctx, client.ObjectKey{Namespace: s.P.C.NS, Name: "web1"}, &tg)
+	_ = x.c.Get(ctx, client.ObjectKey{Namespace: s.P.C.NS, Name: tg.Spec.Executor}, &e)
+	pr := &e.Spec.Probes[2]
+	argv, _ := probeArgv(pr, req.Args)
+	if a := s.run(ctx, &e, &tg, pr, req, argv, name); a.Status != "refused" || len(*calls) != 1 {
+		t.Fatalf("consumed approval ran: %+v", a)
+	}
+}
+
 func TestProbeRateLimit(t *testing.T) {
 	_, s, _ := probeEnv(t)
 	s.global = newProbeServer(nil, nil, 1, 2).global
@@ -238,7 +280,7 @@ func TestProbeSSHCertificate(t *testing.T) {
 	if err := cert.SignCert(rand.Reader, f.hostCA); err != nil {
 		t.Fatal(err)
 	}
-	srv.hostCert = cert
+	srv.setHostCert(cert)
 	tg := readyTarget("web1", "tf-prod", "web1.example.com", f.hostCA.PublicKey())
 	s := &ProbeServer{P: &ExecutorPoller{Now: time.Now}, Dial: func(ctx context.Context, n, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, n, srv.addr)
@@ -246,8 +288,8 @@ func TestProbeSSHCertificate(t *testing.T) {
 	if _, err := s.sshProbeRun(context.Background(), ca, tg, "check/x-probe-1", "check disk"); err != nil {
 		t.Fatal(err)
 	}
-	if srv.keyIDs[len(srv.keyIDs)-1] != "check/x-probe-1" || srv.commands[len(srv.commands)-1] != sshProbeCommand {
-		t.Fatalf("server saw %v %v", srv.keyIDs, srv.commands)
+	if keyIDs, commands := srv.seen(); keyIDs[len(keyIDs)-1] != "check/x-probe-1" || commands[len(commands)-1] != sshProbeCommand {
+		t.Fatalf("server saw %v %v", keyIDs, commands)
 	}
 	if issued == nil || issued.CriticalOptions["force-command"] != sshProbeCommand ||
 		strings.Join(issued.ValidPrincipals, ",") != sshProbePrincipal ||
