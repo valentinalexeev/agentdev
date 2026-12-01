@@ -12,8 +12,8 @@ package main
 // without a restart.
 
 import (
-	"context"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -55,7 +55,7 @@ var strippedHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie",
 const maxRewrite = 32 << 20
 
 type broker struct {
-	reviewer  interface {
+	reviewer interface {
 		verify(ctx context.Context, tok string) string
 	} // TokenReview of the agent's projected token, audience credential-broker (#202)
 	routes    string // routes file
