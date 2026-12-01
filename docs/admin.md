@@ -337,7 +337,7 @@ installs it before the agent starts, and the agent can use it but not change it.
 The infrastructure presets (#565) give an agent the command, not cloud access. They add no credentials and no agent
 egress host: the download hosts are setup egress hosts, for the init container only. For `terraform init`, add the
 provider hosts (for example `registry.terraform.io`, `releases.hashicorp.com`) to the agent's own hosts
-(`spec.egressHosts`, #599) if the agent needs them. The allow-list gets only `terraform fmt`, `validate`, `init -backend=false` (no state backend, #645) and
+(`spec.egressHosts`, #599) if the agent needs them. The allow-list gets only `terraform fmt`, `validate`, the exact command `terraform init -backend=false` (no state backend, no extra flags, #645) and
 `version`, `gcloud version` and `aws --version`. Plan and apply belong in an executor (ADR 0010 D5).
 
 How the checksums were pinned. terraform: HashiCorp's `SHA256SUMS`, with its signature checked against the key

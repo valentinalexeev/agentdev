@@ -10,5 +10,5 @@ pr: 646
 ---
 ## Summary
 
-The `terraform` toolchain preset now adds `terraform init -backend=false` to the agent's allow-list instead of any
-`terraform init`, so an agent cannot initialize a state backend without approval (R140, `docs/admin.md`).
+The `terraform` toolchain preset now adds the exact command `terraform init -backend=false` to the agent's allow-list (an exact-match rule, so
+added flags such as `-backend=true` need approval) instead of any `terraform init`, so an agent cannot initialize a state backend without approval (R140, `docs/admin.md`).
