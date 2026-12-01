@@ -9,6 +9,7 @@ reviewer: my-github-login         # whose Approve lets an agent PR merge
 # agents_source: api
 agents:
   - {name: alice, user: alice, repos: my-org/my-repo}
+  # gated merge of its own PRs (#606, #608): merge: {mode: gated, approvers: [owner-login], reviewers: [reviewer-login]}
 agentdev_labels: {environment: prod}   # #184: namespaces, agent and executor pods; service: agentdev is added
 # Optional management API (#104): deployed only with api.oidc_issuer. Forge token: Secret Manager agentdev-api-forge-token.
 # api:

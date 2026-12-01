@@ -129,7 +129,7 @@ type AgentRetries struct {
 // AgentToolchain is the agent's toolchain (#499, ADR 0010 D2). Only the administrator sets it (the Agent object).
 // The init container toolchain installs it into /state/toolchain/<key> on the agent's volume; the agent container mounts
 // /state/toolchain read-only. Custom toolchains of the deployment (#598) are defined in the operator's configuration.
-// +kubebuilder:validation:XValidation:rule="(has(self.presets) && (has(self.presets.go) || has(self.presets.rust))) || (has(self.custom) && size(self.custom) > 0)",message="spec.toolchain needs at least one preset or custom toolchain"
+// +kubebuilder:validation:XValidation:rule="(has(self.presets) && (has(self.presets.go) || has(self.presets.rust) || has(self.presets.terraform) || has(self.presets.gcloud) || has(self.presets.awsCli))) || (has(self.custom) && size(self.custom) > 0)",message="spec.toolchain needs at least one preset or custom toolchain"
 type AgentToolchain struct {
 	// Preset versions. The operator accepts only the versions of its catalogue (a changed catalogue is an agentdev
 	// release); another version makes the Agent invalid.
@@ -165,6 +165,19 @@ type ToolchainPresets struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
 	Rust string `json:"rust,omitempty"`
+	// Terraform, for example "1.17.2" (releases.hashicorp.com zip, sha256 from HashiCorp's signed SHA256SUMS; #565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
+	Terraform string `json:"terraform,omitempty"`
+	// Google Cloud CLI (gcloud), for example "594.0.1" (dl.google.com archive, sha256 pinned; #565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
+	GCloud string `json:"gcloud,omitempty"`
+	// AWS CLI v2, for example "2.42.7" (awscli.amazonaws.com bundle, PGP signature checked before the sha256 was
+	// pinned; #565). Only v2.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^2\.[0-9]+\.[0-9]+$`
+	AWSCLI string `json:"awsCli,omitempty"`
 }
 
 // AgentToolchainStatus is the last report of the toolchain init container (#499), read from its termination message.
@@ -214,6 +227,13 @@ type AgentMerge struct {
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
 	// +optional
 	Approvers []string `json:"approvers,omitempty"`
+	// Forge logins of the independent reviewers (#608). Required with mode gated: the merge also needs an unedited PR
+	// comment by one of them whose body starts with "Reviewer: OK at <sha>", sha the full current head commit. Never
+	// the agent's own login: the operator refuses it, and the sidecar ignores comments by the agent.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
+	// +optional
+	Reviewers []string `json:"reviewers,omitempty"`
 }
 
 // AgentPermission is the Claude Code permission mode of the agent (#500). Only the administrator sets it (the Agent

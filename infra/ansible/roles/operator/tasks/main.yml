@@ -1,6 +1,9 @@
 ---
 # Same result as the old 12-operator.sh: namespaces with the cost labels (#184), the image, the CRDs, the operator and
 # the executor egress (#135). The operator restarts only after a new local image or a changed manifest.
+- name: Custom toolchains do not use the name of a built-in preset (#565)
+  ansible.builtin.include_tasks: preset_names.yml
+
 - name: Namespaces with the cost labels (#184)
   kubernetes.core.k8s:
     context: "{{ operator_context }}"

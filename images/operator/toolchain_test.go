@@ -297,7 +297,80 @@ func TestToolchainCatalogue(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Join(ToolchainHosts(), " "); got != "dl.google.com static.rust-lang.org" {
+	if got := strings.Join(ToolchainHosts(), " "); got != "awscli.amazonaws.com dl.google.com releases.hashicorp.com static.rust-lang.org" {
 		t.Errorf("hosts = %s", got)
+	}
+}
+
+// #565: the infrastructure presets. Each installs with its own kind and PATH entry, adds its allow entries and
+// environment, the presets keep a fixed order (go, rust, terraform, gcloud, awsCli), and an unknown version is refused.
+func TestToolchainInfraPresets(t *testing.T) {
+	tc := &v1.AgentToolchain{Presets: v1.ToolchainPresets{AWSCLI: "2.42.7", GCloud: "594.0.1", Terraform: "1.17.2", Go: "1.27.4"}}
+	ps, msg := presetsOf(tc)
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	var names, kinds []string
+	for _, p := range ps {
+		names, kinds = append(names, p.Name), append(kinds, p.Kind)
+	}
+	if strings.Join(names, " ") != "go terraform gcloud awsCli" || strings.Join(kinds, " ") != "tar zip tar awscli" {
+		t.Errorf("presets = %v, kinds = %v", names, kinds)
+	}
+	for name, want := range map[string]string{
+		"terraform": "https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_arm64.zip",
+		"gcloud":    "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-arm.tar.gz",
+		"awsCli":    "https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.42.7.zip",
+	} {
+		for _, p := range ps {
+			if p.Name == name && p.Arch["arm64"].URL != want {
+				t.Errorf("%s arm64 = %s, want %s", name, p.Arch["arm64"].URL, want)
+			}
+		}
+	}
+
+	r, c := setup(t, agent("alice", func(a *v1.Agent) { a.Spec.Toolchain = tc }))
+	reconcile(t, r, "alice")
+	s := getSTS(t, c, "alice")
+	path := envOf(s, "PATH")
+	cur := toolchainDir + "/current/"
+	if !strings.HasPrefix(path, cur+"go/bin:"+cur+"terraform/bin:"+cur+"gcloud/bin:"+cur+"aws-cli:") {
+		t.Errorf("PATH = %s", path)
+	}
+	for k, v := range map[string]string{"TF_PLUGIN_CACHE_DIR": "/state/cache/terraform/plugins", "CHECKPOINT_DISABLE": "1",
+		"CLOUDSDK_CONFIG": "/state/cache/gcloud", "AWS_CLI_AUTO_PROMPT": "off"} {
+		if got := envOf(s, k); got != v {
+			t.Errorf("%s = %q, want %q", k, got, v)
+		}
+	}
+	allow := envOf(s, "CLAUDE_TOOLS_EXTRA")
+	for _, w := range []string{"Bash(terraform validate:*)", "Bash(gcloud version:*)", "Bash(aws --version:*)"} {
+		if !strings.Contains(allow, w) {
+			t.Errorf("CLAUDE_TOOLS_EXTRA lacks %s: %s", w, allow)
+		}
+	}
+	// the hosts go to the setup proxy only: no preset adds an agent egress host
+	for _, ct := range s.Spec.Template.Spec.Containers {
+		for _, e := range ct.Env {
+			for _, h := range []string{"releases.hashicorp.com", "awscli.amazonaws.com"} {
+				if ct.Name != toolchainContainer && strings.Contains(e.Value, h) {
+					t.Errorf("%s env %s names %s", ct.Name, e.Name, h)
+				}
+			}
+		}
+	}
+
+	for name, bad := range map[string]v1.ToolchainPresets{
+		"terraform": {Terraform: "0.0.1"}, "gcloud": {GCloud: "1.0.0"}, "awsCli": {AWSCLI: "2.0.0"},
+	} {
+		if _, msg := presetsOf(&v1.AgentToolchain{Presets: bad}); !strings.Contains(msg, "spec.toolchain.presets."+name) {
+			t.Errorf("%s: unknown version accepted: %q", name, msg)
+		}
+	}
+	// one infra preset alone is a valid toolchain
+	if msg := toolchainValid(agent("bob", func(a *v1.Agent) {
+		a.Spec.Toolchain = &v1.AgentToolchain{Presets: v1.ToolchainPresets{Terraform: "1.17.2"}}
+	}), nil); msg != "" {
+		t.Errorf("terraform only: %s", msg)
 	}
 }

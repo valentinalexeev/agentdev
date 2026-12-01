@@ -49,6 +49,9 @@ kind_agents_agent_hosts: {}
 # retries of a job stopped by the infrastructure per agent (#593, #616): {alice: {infrastructure: 4}}; diagnostics per
 # agent (#588, #616): {alice: {resources: true, intervalSeconds: 60}}; an agent not named: no field (operator defaults)
 kind_agents_retries: {}
+# gated merge of the agent's own PR per agent (#606, #608): {alice: {mode: gated, approvers: [owner-login],
+# reviewers: [reviewer-login]}}, the Agent's spec.merge; an agent not named: no field (never merges)
+kind_agents_merge: {}
 kind_agents_diagnostics: {}
 kind_agents_scale_to_zero: true
 kind_agents_wake_poll_seconds: 300
@@ -76,7 +79,7 @@ kind_agents_egress_hosts: [api.anthropic.com, .github.com, .githubusercontent.co
 kind_agents_egress_extra_hosts: []
 kind_agents_forge_egress_hosts: [api.github.com, github.com]
 # toolchain preset downloads (#499): only the init container toolchain, with the egress-setup-proxy credential
-kind_agents_setup_egress_hosts: [dl.google.com, static.rust-lang.org]
+kind_agents_setup_egress_hosts: [dl.google.com, static.rust-lang.org, releases.hashicorp.com, awscli.amazonaws.com]
 kind_agents_timeout: 300
 # shared Claude credential (claude-shared), from the environment (set -a; source .env; set +a), never from -e
 kind_agents_shared_claude: >-

@@ -618,16 +618,16 @@ func TestModelEffortInvalidRefused(t *testing.T) {
 	}
 }
 
-// #578: spec.merge gated reaches the forge sidecar and the worker (MERGE_MODE, MERGE_APPROVERS); never MERGE_METHOD (always a merge commit); off or
+// #578: spec.merge gated reaches the forge sidecar and the worker (MERGE_MODE, MERGE_APPROVERS, MERGE_REVIEWERS #608); never MERGE_METHOD (always a merge commit); off or
 // unset: no variable in either container (pod template unchanged).
 func TestMergeFromSpec(t *testing.T) {
 	r, c := setup(t, agent("alice", nil),
 		agent("bob", func(a *v1.Agent) {
-			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}}
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev-bot"}}
 		}),
 		agent("carol", func(a *v1.Agent) { a.Spec.Merge = &v1.AgentMerge{Mode: "off"} }),
 		agent("dave", func(a *v1.Agent) {
-			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner", "co-owner"}}
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner", "co-owner"}, Reviewers: []string{"carol", "rev-bot"}}
 		}))
 	for _, n := range []string{"alice", "bob", "carol", "dave"} {
 		reconcile(t, r, n)
@@ -645,10 +645,14 @@ func TestMergeFromSpec(t *testing.T) {
 		}
 		return "<unset>"
 	}
-	for _, tc := range []struct{ agent, worker, mode, method, approvers string }{
-		{"alice", "<unset>", "<unset>", "<unset>", "<unset>"}, {"bob", "gated", "gated", "<unset>", "owner"},
-		{"carol", "<unset>", "<unset>", "<unset>", "<unset>"}, {"dave", "gated", "gated", "<unset>", "owner,co-owner"},
+	for _, tc := range []struct{ agent, worker, mode, method, approvers, reviewers string }{
+		{"alice", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"}, {"bob", "gated", "gated", "<unset>", "owner", "rev-bot"},
+		{"carol", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"},
+		{"dave", "gated", "gated", "<unset>", "owner,co-owner", "carol,rev-bot"},
 	} {
+		if got := forgeEnv(getSTS(t, c, tc.agent), "MERGE_REVIEWERS"); got != tc.reviewers {
+			t.Errorf("%s: forge MERGE_REVIEWERS = %q, want %q", tc.agent, got, tc.reviewers)
+		}
 		s := getSTS(t, c, tc.agent)
 		if got := envOf(s, "MERGE_MODE"); got != tc.worker {
 			t.Errorf("%s: worker MERGE_MODE = %q, want %q", tc.agent, got, tc.worker)
@@ -675,7 +679,14 @@ func TestMergeInvalidRefused(t *testing.T) {
 	for name, m := range map[string]*v1.AgentMerge{
 		"mode":            {Mode: "always"},
 		"gated, no owner": {Mode: "gated"},
-		"bad approver":    {Mode: "gated", Approvers: []string{"owner,mallory"}},
+		"bad approver":    {Mode: "gated", Approvers: []string{"owner,mallory"}, Reviewers: []string{"rev"}},
+		// #608
+		"gated, no reviewer":  {Mode: "gated", Approvers: []string{"owner"}},
+		"bad reviewer":        {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev,mallory"}},
+		"agent as reviewer":   {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"Mallory"}},
+		"too many reviewers":  {Mode: "gated", Approvers: []string{"owner"}, Reviewers: strings.Split(strings.Repeat("r,", 17)[:33], ",")},
+		"reviewer bad suffix": {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev[app]"}},
+		"reviewer bot login":  {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev[bot]"}},
 	} {
 		r, c := setup(t, agent("mallory", func(a *v1.Agent) { a.Spec.Merge = m }))
 		reconcile(t, r, "mallory")
@@ -880,6 +891,60 @@ func TestRegistryProxyConfigMap(t *testing.T) {
 	for _, f := range fg.EnvFrom {
 		if f.ConfigMapRef != nil && f.ConfigMapRef.Name == "registry-proxy" {
 			t.Error("forge container reads registry-proxy")
+		}
+	}
+}
+
+// #608 (review of #641): the merge audit token (audience agentdev-merge-audit) is a volume only of a gated agent and
+// only the forge container mounts it; the agent container never does, and an agent without gated merge has none.
+func TestMergeAuditTokenForgeOnly(t *testing.T) {
+	r, c := setup(t, agent("alice", nil),
+		agent("bob", func(a *v1.Agent) {
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev-bot"}}
+		}),
+		agent("carol", func(a *v1.Agent) { a.Spec.Merge = &v1.AgentMerge{Mode: "off"} }))
+	for _, n := range []string{"alice", "bob", "carol"} {
+		reconcile(t, r, n)
+	}
+	for _, n := range []string{"alice", "bob", "carol"} {
+		p := getSTS(t, c, n).Spec.Template.Spec
+		var vol *corev1.Volume
+		for i := range p.Volumes {
+			if p.Volumes[i].Name == "merge-audit-token" {
+				vol = &p.Volumes[i]
+			}
+		}
+		if n != "bob" {
+			if vol != nil {
+				t.Errorf("%s: merge-audit-token volume without gated merge", n)
+			}
+			continue
+		}
+		if vol == nil || vol.Projected == nil || len(vol.Projected.Sources) != 1 || vol.Projected.Sources[0].ServiceAccountToken == nil {
+			t.Fatalf("%s: no projected merge-audit-token volume: %+v", n, vol)
+		}
+		st := vol.Projected.Sources[0].ServiceAccountToken
+		if st.Audience != "agentdev-merge-audit" || st.ExpirationSeconds == nil || *st.ExpirationSeconds != 600 || st.Path != "token" {
+			t.Errorf("%s: token projection %+v", n, st)
+		}
+		for _, ct := range p.Containers {
+			mounted, env := false, false
+			for _, m := range ct.VolumeMounts {
+				mounted = mounted || m.Name == "merge-audit-token"
+			}
+			for _, e := range ct.Env {
+				env = env || e.Name == "MERGE_AUDIT_TOKEN_FILE"
+			}
+			if want := ct.Name == "forge"; mounted != want || env != want {
+				t.Errorf("%s: container %s mounts the merge audit token %v, env %v; want %v", n, ct.Name, mounted, env, want)
+			}
+		}
+		for _, ct := range p.InitContainers {
+			for _, m := range ct.VolumeMounts {
+				if m.Name == "merge-audit-token" {
+					t.Errorf("%s: init container %s mounts the merge audit token", n, ct.Name)
+				}
+			}
 		}
 	}
 }
