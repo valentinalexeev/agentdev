@@ -214,11 +214,11 @@ type AgentMerge struct {
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
 	// +optional
 	Approvers []string `json:"approvers,omitempty"`
-	// Forge logins of the independent reviewers (#608). Required with mode gated: the merge also needs a PR comment by
-	// one of them with the line "Reviewer: OK at <sha>" for the exact head commit. A GitHub App reviewer is its bot
-	// login (name[bot]). Never the agent's own login: the sidecar ignores lines by the agent.
-	// +kubebuilder:validation:MaxItems=20
-	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$`
+	// Forge logins of the independent reviewers (#608). Required with mode gated: the merge also needs an unedited PR
+	// comment by one of them whose body starts with "Reviewer: OK at <sha>", sha the full current head commit. Never
+	// the agent's own login: the operator refuses it, and the sidecar ignores comments by the agent.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
 	// +optional
 	Reviewers []string `json:"reviewers,omitempty"`
 }

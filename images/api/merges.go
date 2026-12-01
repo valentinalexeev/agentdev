@@ -29,7 +29,6 @@ const (
 var (
 	mergeSHARe      = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	mergeLoginRe    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)           // a GitHub login
-	mergeReviewerRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(\[bot\])?$`) // a login or a GitHub App bot login
 	mergeRefRe      = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
 )
 
@@ -44,13 +43,30 @@ type mergeAudit struct {
 	Reviewer string   `json:"reviewer,omitempty"` // #608; optional: a sidecar of #578 does not send it
 	Checks   []string `json:"checks"`
 	Merged   string   `json:"mergeCommit,omitempty"`
+	Result   string   `json:"result"`           // merged | refused (#608)
+	Reason   string   `json:"reason,omitempty"` // the refusal
 }
 
+// valid: a merge names everything (head, base, approver, reviewer, checks, merge commit optional); a refusal names
+// what the sidecar knew when it refused (an early refusal has no head yet) and a reason.
 func (m *mergeAudit) valid() bool {
-	if !validRepo(m.Repo) || m.PR < 1 || !mergeSHARe.MatchString(m.SHA) || !mergeRefRe.MatchString(m.Base) ||
-		strings.Contains(m.Base, "..") || m.Method != "merge" || !mergeLoginRe.MatchString(m.Approver) ||
-		(m.Reviewer != "" && !mergeReviewerRe.MatchString(m.Reviewer)) || len(m.Checks) == 0 || len(m.Checks) > mergeAuditMaxChecks ||
-		(m.Merged != "" && !mergeSHARe.MatchString(m.Merged)) {
+	opt := func(re *regexp.Regexp, v string) bool { return v == "" || re.MatchString(v) }
+	if !validRepo(m.Repo) || m.PR < 1 || m.Method != "merge" || !opt(mergeSHARe, m.SHA) || !opt(mergeRefRe, m.Base) ||
+		strings.Contains(m.Base, "..") || !opt(mergeLoginRe, m.Approver) || !opt(mergeLoginRe, m.Reviewer) ||
+		len(m.Checks) > mergeAuditMaxChecks || !opt(mergeSHARe, m.Merged) || len(m.Reason) > 500 ||
+		strings.ContainsFunc(m.Reason, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return false
+	}
+	switch m.Result {
+	case "merged":
+		if m.SHA == "" || m.Base == "" || m.Approver == "" || m.Reviewer == "" || len(m.Checks) == 0 || m.Reason != "" {
+			return false
+		}
+	case "refused":
+		if m.Reason == "" || m.Merged != "" {
+			return false
+		}
+	default:
 		return false
 	}
 	for _, c := range m.Checks {
@@ -61,7 +77,9 @@ func (m *mergeAudit) valid() bool {
 	return true
 }
 
-// mergeIngest: POST /internal/merges/{agent} {mergeAudit}, from the agent's forge sidecar. 204 when recorded.
+// mergeIngest: POST /internal/merges/{agent} {mergeAudit}, from the agent's forge sidecar: each gated merge (result
+// ok) and each refusal (result denied). 204 when recorded. Authenticated as the run log: the caller's address must be
+// a running pod of that agent.
 func mergeIngest(agents agentLister, pods agentPodIPs) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agentName := r.PathValue("agent")
@@ -96,8 +114,12 @@ func mergeIngest(agents agentLister, pods agentPodIPs) http.Handler {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "not a repository of this agent"})
 			return
 		}
-		audit(auditEntry{Who: auditWho{ForgeUser: in.Approver}, Action: "agent-merge", Agent: agentName, Result: "ok",
-			Grant: "owner-approval", Request: in})
+		result, grant := "ok", "owner-approval+reviewer"
+		if in.Result == "refused" {
+			result, grant = "denied", ""
+		}
+		audit(auditEntry{Who: auditWho{ForgeUser: in.Approver}, Action: "agent-merge", Agent: agentName, Result: result,
+			Grant: grant, Request: in})
 		w.WriteHeader(http.StatusNoContent)
 	})
 }

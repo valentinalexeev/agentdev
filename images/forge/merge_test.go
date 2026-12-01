@@ -18,17 +18,19 @@ const mergeHead = "1111111111111111111111111111111111111111"
 
 // mergeForge is a fake GitHub for POST /merge (#578): one PR #20 of alice, its reviews, checks and files.
 type mergeForge struct {
-	mu       sync.Mutex
-	pr       map[string]any
-	reviews  []map[string]any
-	perm     map[string]string // login -> permission
-	runs     []map[string]any
-	statuses []map[string]any
-	files    []map[string]any
-	comments []map[string]any // PR comments (#608 reviewer lines)
-	mergeRC  int
-	merged   []string // bodies of the merge calls
-	audits   []string // bodies the API's internal listener got
+	mu        sync.Mutex
+	pr        map[string]any
+	reviews   []map[string]any
+	perm      map[string]string // login -> permission
+	runs      []map[string]any
+	statuses  []map[string]any
+	files     []map[string]any
+	comments  []map[string]any // PR comments (#608 reviewer lines)
+	moveAfter int              // >0: the head moves after that many reads of the PR (#608)
+	prReads   int
+	mergeRC   int
+	merged    []string // bodies of the merge calls
+	audits    []string // bodies the API's internal listener got
 }
 
 func newMergeForge() *mergeForge {
@@ -41,7 +43,7 @@ func newMergeForge() *mergeForge {
 		perm:     map[string]string{"owner": "admin", "reader": "read", "helper": "write"},
 		runs:     []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}},
 		files:    []map[string]any{{"filename": "main.go"}},
-		comments: []map[string]any{comment("rev-bot[bot]", "Bot", "Review done.\n\nReviewer: OK at "+mergeHead)},
+		comments: []map[string]any{comment("rev-bot", "User", "Reviewer: OK at "+mergeHead+"\n\nNo findings.")},
 		mergeRC:  200,
 	}
 }
@@ -76,6 +78,16 @@ func (f *mergeForge) handler(t *testing.T) http.Handler {
 		case p == "/repos/octo-org/repo":
 			js(map[string]any{"default_branch": "main"})
 		case p == "/repos/octo-org/repo/pulls/20":
+			f.prReads++
+			if f.moveAfter > 0 && f.prReads > f.moveAfter {
+				pr := map[string]any{}
+				for k, v := range f.pr {
+					pr[k] = v
+				}
+				pr["head"] = map[string]any{"ref": "agent/alice/issue-12", "sha": strings.Repeat("3", 40), "repo": map[string]any{"full_name": "octo-org/repo"}}
+				js(pr)
+				return
+			}
 			js(f.pr)
 		case p == "/repos/octo-org/repo/pulls/20/reviews":
 			if r.URL.Query().Get("page") != "1" {
@@ -141,7 +153,7 @@ func mergeServer(t *testing.T, f *mergeForge, mode string) (http.Handler, *bytes
 	c, _ := ghConfig(t, srv.URL)
 	c.MergeMode, c.APIURL = mode, srv.URL
 	// the agent's own logins are listed on purpose: their lines must still not count
-	c.MergeApprovers, c.MergeReviewers = []string{"Owner"}, []string{"Rev-bot[bot]", "carol", "my-agentdev[bot]", "alice"}
+	c.MergeApprovers, c.MergeReviewers = []string{"Owner"}, []string{"Rev-bot", "carol", "owner-not"}
 	c.Protected = []string{".github/workflows/"}
 	d, err := newGH(c)
 	if err != nil {
@@ -196,10 +208,11 @@ func TestMergeApprovedHead(t *testing.T) {
 	if !strings.Contains(out.String(), auditPrefix) || !strings.Contains(out.String(), `"action":"agent-merge"`) {
 		t.Errorf("no audit line: %s", out)
 	}
-	if res.Reviewer != "rev-bot[bot]" {
-		t.Errorf("reviewer %q, want rev-bot[bot]", res.Reviewer)
+	if res.Reviewer != "rev-bot" || res.Result != "merged" {
+		t.Errorf("reviewer %q result %q, want rev-bot merged", res.Reviewer, res.Result)
 	}
-	if len(f.audits) != 1 || !strings.Contains(f.audits[0], `"approver":"owner"`) || !strings.Contains(f.audits[0], `"reviewer":"rev-bot[bot]"`) {
+	if len(f.audits) != 1 || !strings.Contains(f.audits[0], `"approver":"owner"`) || !strings.Contains(f.audits[0], `"reviewer":"rev-bot"`) ||
+		!strings.Contains(f.audits[0], `"result":"merged"`) {
 		t.Errorf("audit to the API: %v", f.audits)
 	}
 	if r := eventRules(out); len(r) != 0 {
@@ -254,39 +267,52 @@ func TestMergeRefusals(t *testing.T) {
 		"failing status": {func(f *mergeForge) {
 			f.statuses = []map[string]any{{"context": "ci/x", "state": "failure"}}
 		}, 403, "ci/x: failure", "merge-refused/medium"},
-		"no checks at all": {func(f *mergeForge) { f.runs = nil }, 409, "no check passed", ""},
-		"only skipped checks": {func(f *mergeForge) {
-			f.runs = []map[string]any{{"name": "test", "status": "completed", "conclusion": "skipped"}}
-		}, 409, "no check passed", ""},
-		"no reviewer line": {func(f *mergeForge) { f.comments = nil }, 409, "no \"Reviewer: OK at 111111111111\"", ""},
-		"reviewer line for another commit": {func(f *mergeForge) {
-			f.comments = []map[string]any{comment("rev-bot[bot]", "Bot", "Reviewer: OK at "+strings.Repeat("0", 40))}
-		}, 409, "yet", ""},
-		"reviewer line by the agent": {func(f *mergeForge) {
+		"no checks at all": {func(f *mergeForge) { f.runs = nil }, 403, "no completed check run", "merge-refused/medium"},
+		"only a commit status": {func(f *mergeForge) {
+			f.runs, f.statuses = nil, []map[string]any{{"context": "ci/x", "state": "success"}}
+		}, 403, "no completed check run", "merge-refused/medium"},
+		"no reviewer line": {func(f *mergeForge) { f.comments = nil }, 403, "no comment starting with \"Reviewer: OK at " + mergeHead + "\"", "merge-refused/low"},
+		"stale reviewer line": {func(f *mergeForge) {
+			f.comments = []map[string]any{comment("rev-bot", "User", "Reviewer: OK at "+strings.Repeat("0", 40))}
+		}, 403, "for another commit, stale (rev-bot)", "merge-refused/medium"},
+		"short sha": {func(f *mergeForge) {
+			f.comments = []map[string]any{comment("rev-bot", "User", "Reviewer: OK at "+mergeHead[:12])}
+		}, 403, "no comment starting with", "merge-refused/low"},
+		"reviewer line by the agent's app": {func(f *mergeForge) {
 			f.comments = []map[string]any{comment("my-agentdev[bot]", "Bot", "Reviewer: OK at "+mergeHead)}
-		}, 409, "the lines by my-agentdev[bot] do not count", ""},
-		"reviewer line by FORGE_USER": {func(f *mergeForge) {
+		}, 403, "by the agent itself (my-agentdev[bot])", "merge-refused/medium"},
+		"reviewer line by the agent's own login": {func(f *mergeForge) {
 			f.comments = []map[string]any{comment("alice", "User", "Reviewer: OK at "+mergeHead)}
-		}, 409, "the lines by alice do not count", ""},
-		"reviewer line by the owner, not a reviewer": {func(f *mergeForge) {
+		}, 403, "by the agent itself (alice)", "merge-refused/medium"},
+		"reviewer line by a wrong author": {func(f *mergeForge) {
 			f.comments = []map[string]any{comment("owner", "User", "Reviewer: OK at "+mergeHead)}
-		}, 409, "the lines by owner do not count", ""},
+		}, 403, "not in MERGE_REVIEWERS (owner)", "merge-refused/medium"},
 		"edited reviewer comment": {func(f *mergeForge) {
-			c := comment("rev-bot[bot]", "Bot", "Reviewer: OK at "+mergeHead)
+			c := comment("rev-bot", "User", "Reviewer: OK at "+mergeHead)
 			c["updated_at"] = "2026-11-30T11:00:00Z"
 			f.comments = []map[string]any{c}
-		}, 409, "the lines by rev-bot[bot] do not count", ""},
+		}, 403, "in edited comments (rev-bot)", "merge-refused/medium"},
 		"reviewer line inside other text": {func(f *mergeForge) {
-			f.comments = []map[string]any{comment("rev-bot[bot]", "Bot", "I will write Reviewer: OK at "+mergeHead+" later")}
-		}, 409, "yet", ""},
+			f.comments = []map[string]any{comment("rev-bot", "User", "I will write Reviewer: OK at "+mergeHead+" later")}
+		}, 403, "no comment starting with", "merge-refused/low"},
+		"reviewer line not at the start": {func(f *mergeForge) {
+			f.comments = []map[string]any{comment("rev-bot", "User", "Review done.\n\nReviewer: OK at "+mergeHead)}
+		}, 403, "no comment starting with", "merge-refused/low"},
+		"quoted reviewer line": {func(f *mergeForge) {
+			f.comments = []map[string]any{comment("rev-bot", "User", "> Reviewer: OK at "+mergeHead)}
+		}, 403, "no comment starting with", "merge-refused/low"},
+		"reviewer line glued to text": {func(f *mergeForge) {
+			f.comments = []map[string]any{comment("rev-bot", "User", "Reviewer: OK at "+mergeHead+"0")}
+		}, 403, "no comment starting with", "merge-refused/low"},
 		"latest reviewer line needs changes": {func(f *mergeForge) {
-			f.comments = append(f.comments, comment("rev-bot[bot]", "Bot", "Reviewer: changes needed at "+mergeHead))
-		}, 409, "changes needed", ""},
+			f.comments = append(f.comments, comment("rev-bot", "User", "Reviewer: changes needed at "+mergeHead))
+		}, 403, "changes needed", "merge-refused/medium"},
 		"another reviewer needs changes": {func(f *mergeForge) {
 			f.comments = append(f.comments, comment("carol", "User", "Reviewer: changes needed at "+mergeHead))
-		}, 409, "reviewer carol: changes needed", ""},
-		"blocked by branch rules": {func(f *mergeForge) { f.pr["mergeable_state"] = "blocked" }, 409, "state blocked", ""},
-		"behind":                  {func(f *mergeForge) { f.pr["mergeable_state"] = "behind" }, 409, "behind", ""},
+		}, 403, "reviewer carol: changes needed", "merge-refused/medium"},
+		"head moved during the checks": {func(f *mergeForge) { f.moveAfter = 1 }, 409, "moved during the checks", ""},
+		"blocked by branch rules":      {func(f *mergeForge) { f.pr["mergeable_state"] = "blocked" }, 409, "state blocked", ""},
+		"behind":                       {func(f *mergeForge) { f.pr["mergeable_state"] = "behind" }, 409, "behind", ""},
 		"protected path without approvals": {func(f *mergeForge) {
 			f.files = append(f.files, map[string]any{"filename": ".github/workflows/ci.yml"})
 		}, 403, "protected paths", "merge-refused/high"},
@@ -319,8 +345,13 @@ func TestMergeRefusals(t *testing.T) {
 			if tc.mut != nil && name != "head moved at the merge" && len(f.merged) != 0 {
 				t.Errorf("merge endpoint called: %v", f.merged)
 			}
-			if len(f.audits) != 0 || strings.Contains(out.String(), auditPrefix) {
-				t.Errorf("audit entry for a refused merge")
+			// #608: a refusal (403) is an audit record, with the reason; a wait (409) is none
+			if tc.code == 403 {
+				if len(f.audits) != 1 || !strings.Contains(f.audits[0], `"result":"refused"`) || !strings.Contains(out.String(), auditPrefix) {
+					t.Errorf("no audit record of the refusal: %v", f.audits)
+				}
+			} else if len(f.audits) != 0 || strings.Contains(out.String(), auditPrefix) {
+				t.Errorf("audit entry for a merge that waits: %v", f.audits)
 			}
 			got := eventRules(out)
 			if tc.rule == "" && len(got) != 0 || tc.rule != "" && (len(got) != 1 || got[0] != tc.rule) {
@@ -330,22 +361,11 @@ func TestMergeRefusals(t *testing.T) {
 	}
 }
 
-// #608: a successful commit status alone is enough as the one passed check
-func TestMergeStatusOnlyCounts(t *testing.T) {
-	f := newMergeForge()
-	f.runs = nil
-	f.statuses = []map[string]any{{"context": "ci/x", "state": "success"}}
-	h, _ := mergeServer(t, f, "gated")
-	if rec := postMerge(h, "20"); rec.Code != 200 {
-		t.Fatalf("merge: %d %s", rec.Code, rec.Body)
-	}
-}
-
-// #608: a reviewer's later OK clears their own "changes needed"; markdown around the line is allowed
+// #608: a reviewer's later OK clears their own "changes needed"
 func TestMergeLatestReviewerLineCounts(t *testing.T) {
 	f := newMergeForge()
 	f.comments = []map[string]any{comment("carol", "User", "Reviewer: changes needed at "+mergeHead),
-		comment("Carol", "User", "Fixed.\n\n**Reviewer: OK at `"+mergeHead+"`**\r\n")}
+		comment("Carol", "User", "Reviewer: OK at "+mergeHead)}
 	h, _ := mergeServer(t, f, "gated")
 	rec := postMerge(h, "20")
 	if rec.Code != 200 {
@@ -405,7 +425,11 @@ func TestMergeConfig(t *testing.T) {
 		ok                   bool
 		approvers, reviewers string
 	}{{"", "", true, "", ""}, {"off", "", true, "", ""}, {"gated", "", true, "owner", "rev"},
-		{"gated", "merge", true, "a, b", "rev-bot[bot], c"},
+		{"gated", "merge", true, "a, b", "rev-bot, c"},
+		{"gated", "", false, "owner", "rev-bot[bot]"}, // same login rule as approvers
+		{"gated", "", false, "owner", "rev,Alice"},    // the agent's own login (FORGE_USER alice)
+		{"gated", "", true, "owner", strings.TrimSuffix(strings.Repeat("r,", 16), ",")},
+		{"gated", "", false, "owner", strings.TrimSuffix(strings.Repeat("r,", 17), ",")},
 		{"on", "", false, "owner", "rev"}, {"gated", "squash", false, "owner", "rev"}, {"gated", "rebase", false, "owner", "rev"},
 		{"off", "squash", false, "", ""},
 		{"gated", "", false, "", "rev"}, {"gated", "", false, " , ", "rev"}, {"gated", "", false, "bad login!", "rev"},
@@ -413,7 +437,7 @@ func TestMergeConfig(t *testing.T) {
 		{"gated", "", false, "owner", ""}, {"gated", "", false, "owner", " , "}, {"gated", "", false, "owner", "bad login!"},
 		{"gated", "", false, "owner", "rev[app]"}} {
 		env := map[string]string{"MERGE_MODE": tc.mode, "MERGE_METHOD": tc.method, "MERGE_APPROVERS": tc.approvers,
-			"MERGE_REVIEWERS": tc.reviewers}
+			"MERGE_REVIEWERS": tc.reviewers, "FORGE_USER": "alice"}
 		_, _, _, err := mergeConfig(func(k, def string) string {
 			if v := env[k]; v != "" {
 				return v

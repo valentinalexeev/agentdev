@@ -623,11 +623,11 @@ func TestModelEffortInvalidRefused(t *testing.T) {
 func TestMergeFromSpec(t *testing.T) {
 	r, c := setup(t, agent("alice", nil),
 		agent("bob", func(a *v1.Agent) {
-			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev-bot[bot]"}}
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev-bot"}}
 		}),
 		agent("carol", func(a *v1.Agent) { a.Spec.Merge = &v1.AgentMerge{Mode: "off"} }),
 		agent("dave", func(a *v1.Agent) {
-			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner", "co-owner"}, Reviewers: []string{"carol", "rev-bot[bot]"}}
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner", "co-owner"}, Reviewers: []string{"carol", "rev-bot"}}
 		}))
 	for _, n := range []string{"alice", "bob", "carol", "dave"} {
 		reconcile(t, r, n)
@@ -646,9 +646,9 @@ func TestMergeFromSpec(t *testing.T) {
 		return "<unset>"
 	}
 	for _, tc := range []struct{ agent, worker, mode, method, approvers, reviewers string }{
-		{"alice", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"}, {"bob", "gated", "gated", "<unset>", "owner", "rev-bot[bot]"},
+		{"alice", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"}, {"bob", "gated", "gated", "<unset>", "owner", "rev-bot"},
 		{"carol", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"},
-		{"dave", "gated", "gated", "<unset>", "owner,co-owner", "carol,rev-bot[bot]"},
+		{"dave", "gated", "gated", "<unset>", "owner,co-owner", "carol,rev-bot"},
 	} {
 		if got := forgeEnv(getSTS(t, c, tc.agent), "MERGE_REVIEWERS"); got != tc.reviewers {
 			t.Errorf("%s: forge MERGE_REVIEWERS = %q, want %q", tc.agent, got, tc.reviewers)
@@ -684,8 +684,9 @@ func TestMergeInvalidRefused(t *testing.T) {
 		"gated, no reviewer":  {Mode: "gated", Approvers: []string{"owner"}},
 		"bad reviewer":        {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev,mallory"}},
 		"agent as reviewer":   {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"Mallory"}},
-		"too many reviewers":  {Mode: "gated", Approvers: []string{"owner"}, Reviewers: strings.Split(strings.Repeat("r,", 21)[:41], ",")},
+		"too many reviewers":  {Mode: "gated", Approvers: []string{"owner"}, Reviewers: strings.Split(strings.Repeat("r,", 17)[:33], ",")},
 		"reviewer bad suffix": {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev[app]"}},
+		"reviewer bot login":  {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev[bot]"}},
 	} {
 		r, c := setup(t, agent("mallory", func(a *v1.Agent) { a.Spec.Merge = m }))
 		reconcile(t, r, "mallory")

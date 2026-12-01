@@ -348,22 +348,19 @@ func mergeValid(a *v1.Agent) string {
 	if m.Mode == "gated" && len(m.Reviewers) == 0 {
 		return "spec.merge.reviewers: mode gated needs the logins whose \"Reviewer: OK at <sha>\" line allows a merge"
 	}
-	if len(m.Reviewers) > 20 {
-		return "spec.merge.reviewers: at most 20"
+	if len(m.Reviewers) > 16 {
+		return "spec.merge.reviewers: at most 16"
 	}
 	for _, l := range m.Reviewers {
-		if !mergeReviewerRe.MatchString(l) {
+		if !mergeLoginRe.MatchString(l) {
 			return "spec.merge.reviewers: not a forge login"
 		}
-		if strings.EqualFold(l, a.Name) {
-			return "spec.merge.reviewers: the agent cannot be its own reviewer"
+		if strings.EqualFold(l, a.Name) { // the agent's forge login (FORGE_USER) is its name
+			return "spec.merge.reviewers: the agent's own forge login cannot be its reviewer"
 		}
 	}
 	return ""
 }
-
-// mergeReviewerRe: a GitHub login, or a GitHub App's bot login (#608; the sidecar checks it again).
-var mergeReviewerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$`)
 
 // mergeEnv passes spec.merge (#578) to the forge sidecar and the worker as MERGE_MODE=gated and
 // MERGE_APPROVERS and MERGE_REVIEWERS (#608); the sidecar always merges with a merge commit (the loop asks the sidecar only after an owner approved, so other

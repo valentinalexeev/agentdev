@@ -9,7 +9,11 @@ import (
 )
 
 const mergeRecord = `{"repo":"owner/x","pr":12,"sha":"0123456789abcdef0123456789abcdef01234567","base":"main","method":"merge",` +
-	`"approver":"Wendy","reviewer":"rev-bot[bot]","checks":["ci: success"],"mergeCommit":"89abcdef0123456789abcdef0123456789abcdef"}`
+	`"approver":"Wendy","reviewer":"rev-bot","checks":["ci: success"],"mergeCommit":"89abcdef0123456789abcdef0123456789abcdef","result":"merged"}`
+
+// a refusal by the sidecar (#608): no reviewer line for the head
+const refusalRecord = `{"repo":"owner/x","pr":12,"sha":"0123456789abcdef0123456789abcdef01234567","base":"main","method":"merge",` +
+	`"approver":"Wendy","checks":null,"result":"refused","reason":"merge refused: no comment starting with \"Reviewer: OK at 0123\""}`
 
 func TestMergeAuditIngest(t *testing.T) {
 	m := &memAudit{}
@@ -43,7 +47,7 @@ func TestMergeAuditIngest(t *testing.T) {
 		t.Fatal(err)
 	}
 	if e.Action != "agent-merge" || e.Agent != "alice" || e.Result != "ok" || e.Who.ForgeUser != "Wendy" ||
-		e.Request.PR != 12 || e.Request.Reviewer != "rev-bot[bot]" || e.Request.Checks[0] != "ci: success" {
+		e.Request.PR != 12 || e.Request.Reviewer != "rev-bot" || e.Request.Result != "merged" || e.Grant != "owner-approval+reviewer" || e.Request.Checks[0] != "ci: success" {
 		t.Fatalf("entry: %+v", e)
 	}
 	if !strings.Contains(out.String(), `AGENTDEV_AUDIT {`) {
@@ -63,7 +67,13 @@ func TestMergeAuditIngest(t *testing.T) {
 		{"bad base", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"base":"main"`, `"base":"../x"`, 1), 400},
 		{"bad approver", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"Wendy"`, `"a b"`, 1), 400},
 		{"bot approver", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"Wendy"`, `"w[bot]"`, 1), 400},
-		{"bad reviewer", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"rev-bot[bot]"`, `"rev[app]"`, 1), 400},
+		{"bad reviewer", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"rev-bot"`, `"rev[app]"`, 1), 400},
+		{"merge without reviewer", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"reviewer":"rev-bot",`, ``, 1), 400},
+		{"no result", "10.0.0.1", "alice", strings.Replace(mergeRecord, `,"result":"merged"`, ``, 1), 400},
+		{"other result", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"result":"merged"`, `"result":"maybe"`, 1), 400},
+		{"merged with a reason", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"result":"merged"`, `"result":"merged","reason":"x"`, 1), 400},
+		{"refusal without a reason", "10.0.0.1", "alice", strings.Replace(refusalRecord, `,"reason":"merge refused: no comment starting with \"Reviewer: OK at 0123\""`, ``, 1), 400},
+		{"refusal from another agent's pod", "10.0.0.2", "alice", refusalRecord, 403},
 		{"control char in a check", "10.0.0.1", "alice", strings.Replace(mergeRecord, `ci: success`, `ci\nx`, 1), 400},
 		{"unknown field", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"pr":12`, `"pr":12,"x":1`, 1), 400},
 		{"pr 0", "10.0.0.1", "alice", strings.Replace(mergeRecord, `"pr":12`, `"pr":0`, 1), 400},
@@ -77,8 +87,8 @@ func TestMergeAuditIngest(t *testing.T) {
 	}
 }
 
-// a record without a reviewer (a sidecar of #578, before #608) is still recorded
-func TestMergeAuditWithoutReviewer(t *testing.T) {
+// #608: a refusal is an agent-merge entry with result denied, the reason and what the sidecar knew
+func TestMergeAuditRefusal(t *testing.T) {
 	m := &memAudit{}
 	withAuditDB(t, m)
 	old := auditOut
@@ -86,12 +96,24 @@ func TestMergeAuditWithoutReviewer(t *testing.T) {
 	t.Cleanup(func() { auditOut = old })
 	_, wr := detailEnv(t)
 	in := mergeIngest(wr.store.(agentLister), fakePodIPs{"alice": {"10.0.0.1"}})
-	r := httptest.NewRequest("POST", "/internal/merges/alice", strings.NewReader(strings.Replace(mergeRecord, `"reviewer":"rev-bot[bot]",`, "", 1)))
+	r := httptest.NewRequest("POST", "/internal/merges/alice", strings.NewReader(refusalRecord))
 	r.SetPathValue("agent", "alice")
 	r.RemoteAddr = "10.0.0.1:5555"
 	w := httptest.NewRecorder()
 	in.ServeHTTP(w, r)
 	if w.Code != 204 || len(m.rows) != 1 {
-		t.Fatalf("record without a reviewer: %d, %d rows", w.Code, len(m.rows))
+		t.Fatalf("refusal: %d, %d rows", w.Code, len(m.rows))
+	}
+	var e struct {
+		Action, Agent, Result, Grant string
+		Who                          struct{ ForgeUser string }
+		Request                      mergeAudit
+	}
+	if err := json.Unmarshal(m.rows[0].rec.Entry, &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.Action != "agent-merge" || e.Result != "denied" || e.Grant != "" || e.Request.Result != "refused" ||
+		!strings.Contains(e.Request.Reason, "Reviewer: OK") || e.Request.SHA == "" || e.Who.ForgeUser != "Wendy" {
+		t.Fatalf("entry: %+v", e)
 	}
 }
