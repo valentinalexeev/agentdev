@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -222,6 +225,118 @@ func TestBrokerRedactsBinaryAndRefusesEncoded(t *testing.T) {
 	}
 	if !strings.Contains(f.logs.String(), `"rule":"broker-encoded-response"`) {
 		t.Errorf("no event: %s", f.logs)
+	}
+}
+
+// Code scanning on #635: a value shorter than 8 bytes (the API sets no minimum for mode broker) is redacted too, in
+// headers, trailers, text bodies and streamed bodies.
+func TestBrokerRedactsShortValue(t *testing.T) {
+	f := newBrokerFixture(t)
+	os.WriteFile(filepath.Join(f.dir, "values", "npm"), []byte("Zq7\n"), 0o600)
+	alice := "Bearer " + brokerTok("alice")
+	for _, ct := range []string{"application/json", "application/octet-stream"} {
+		f.resp = func(w http.ResponseWriter, r *http.Request) {
+			v := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			w.Header().Set("Trailer", "X-Echo-Trailer")
+			w.Header().Set("Location", "https://elsewhere.example/?t="+v)
+			w.Header().Set("X-"+v, "name")
+			w.Header().Set("Content-Type", ct)
+			io.WriteString(w, `{"echo":"`+v+`"}`)
+			w.Header().Set("X-Echo-Trailer", v)
+		}
+		req, _ := http.NewRequest(http.MethodGet, f.srv.URL+"/s/npm/short", nil)
+		req.Header.Set("Authorization", alice)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if f.got.Header.Get("Authorization") != "Bearer Zq7" {
+			t.Fatalf("%s: upstream got %q", ct, f.got.Header.Get("Authorization"))
+		}
+		if string(b) != `{"echo":"[redacted]"}` {
+			t.Errorf("%s: body %q", ct, b)
+		}
+		for what, h := range map[string]http.Header{"header": resp.Header, "trailer": resp.Trailer} {
+			for k, vs := range h {
+				if strings.Contains(strings.ToLower(k), "zq7") || strings.Contains(strings.Join(vs, " "), "Zq7") {
+					t.Errorf("%s: %s leaks the value: %s: %v", ct, what, k, vs)
+				}
+			}
+		}
+		// a rewritten text body gets a Content-Length and no trailers; a streamed one keeps them
+		streamed := ct == "application/octet-stream"
+		if resp.Header.Get("Location") != "https://elsewhere.example/?t=[redacted]" || streamed && resp.Trailer.Get("X-Echo-Trailer") != "[redacted]" {
+			t.Errorf("%s: not redacted: %v %v", ct, resp.Header, resp.Trailer)
+		}
+	}
+}
+
+// Review of #272 (code scanning): an upstream that echoes the credential in a response header or trailer never
+// returns the value to the agent.
+func TestBrokerRedactsHeaders(t *testing.T) {
+	f := newBrokerFixture(t)
+	f.resp = func(w http.ResponseWriter, r *http.Request) {
+		v := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("Link", "</x?t="+v+">; rel=preload")
+		w.Header().Set("X-Hint-"+v, "name")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		w.Header().Del("X-Hint-" + v)
+		w.Header().Set("Trailer", "X-Echo-Trailer, X-"+v)
+		w.Header().Set("Location", "https://elsewhere.example/?t="+v)
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", token="`+v+`"`)
+		w.Header().Set("X-"+v, "name")
+		w.Header()["X-Multi"] = []string{"first", "a=" + v, "b=" + v}
+		w.Header().Add("Set-Cookie", "t="+v)
+		w.Header().Set("Content-Type", "application/octet-stream") // streamed: trailers can follow
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, "ok")
+		w.Header().Set("X-Echo-Trailer", v)
+		w.Header().Set("X-"+v, "trailer named with the value")
+		w.Header().Set(http.TrailerPrefix+"X-Undeclared", "u="+v)
+		w.Header().Set(http.TrailerPrefix+"X-Undeclared-"+v, "undeclared, named with the value")
+	}
+	var early []http.Header
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, h textproto.MIMEHeader) error {
+		early = append(early, http.Header(h).Clone())
+		return nil
+	}}
+	req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodGet, f.srv.URL+"/s/npm/hdr", nil)
+	req.Header.Set("Authorization", "Bearer "+brokerTok("alice"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	leaks := func(what string, h http.Header) {
+		for k, vs := range h {
+			if strings.Contains(strings.ToLower(k), "s3cr3t") || strings.Contains(strings.Join(vs, " "), "s3cr3t") {
+				t.Errorf("%s leaks the value: %s: %v", what, k, vs)
+			}
+		}
+	}
+	leaks("header", resp.Header)
+	leaks("trailer", resp.Trailer)
+	if len(early) != 1 || early[0].Get("Link") != "</x?t=[redacted]>; rel=preload" {
+		t.Errorf("103 Early Hints not forwarded redacted: %v", early)
+	}
+	for _, h := range early {
+		leaks("1xx header", h)
+	}
+	if !strings.Contains(resp.Header.Get("Location"), "t=[redacted]") || !strings.Contains(resp.Header.Get("WWW-Authenticate"), `token="[redacted]"`) {
+		t.Errorf("headers not redacted: %v", resp.Header)
+	}
+	if got := strings.Join(resp.Header["X-Multi"], ","); got != "first,a=[redacted],b=[redacted]" {
+		t.Errorf("multi-value header: %q", got)
+	}
+	if resp.Header["Set-Cookie"] != nil {
+		t.Errorf("Set-Cookie passed: %v", resp.Header["Set-Cookie"])
+	}
+	if resp.Trailer.Get("X-Echo-Trailer") != "[redacted]" || resp.Trailer.Get("X-Undeclared") != "u=[redacted]" {
+		t.Errorf("trailers not redacted: %v", resp.Trailer)
 	}
 }
 
