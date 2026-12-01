@@ -227,6 +227,13 @@ type AgentMerge struct {
 	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
 	// +optional
 	Approvers []string `json:"approvers,omitempty"`
+	// Forge logins of the independent reviewers (#608). Required with mode gated: the merge also needs an unedited PR
+	// comment by one of them whose body starts with "Reviewer: OK at <sha>", sha the full current head commit. Never
+	// the agent's own login: the operator refuses it, and the sidecar ignores comments by the agent.
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`
+	// +optional
+	Reviewers []string `json:"reviewers,omitempty"`
 }
 
 // AgentPermission is the Claude Code permission mode of the agent (#500). Only the administrator sets it (the Agent

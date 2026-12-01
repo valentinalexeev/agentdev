@@ -2006,7 +2006,7 @@ subscribe again.
 |---|---|
 | `GET /api/me` | the caller (`sub`, `preferred_username`, `email`) |
 | `GET /api/agents` | each agent: `name`, `repos`, `forge`, `phase` (`running`, `starting`, `stopped`, `paused`, `blocked`, `invalid`), replicas, `managed` (an Agent object exists; `false` for a StatefulSet from before the operator), `paused`, `maxConcurrent`, `scaleToZero` (#57), `securityEvents` (count, last 7 days, #70) |
-| `GET /api/audit` | audit trail of the write API (#91), newest first. Only `agentdev-admins` (403 for other users). Filters: `agent`, `result` (`ok`, `denied`, `invalid`, `error`, `unauthenticated`), `since`, `limit` (1..500, default 100), `cursor` as for security events. The action `permission` (#505) records a change of `spec.permission` of an Agent, with `before.permission` and `after.permission` |
+| `GET /api/audit` | audit trail of the write API (#91), newest first. Only `agentdev-admins` (403 for other users). Filters: `agent`, `result` (`ok`, `denied`, `invalid`, `error`, `unauthenticated`), `since`, `limit` (1..500, default 100), `cursor` as for security events. The action `permission` (#505) records a change of `spec.permission` of an Agent, with `before.permission` and `after.permission`. The action `agent-merge` (#608) records a gated merge of an agent's own PR (`result` `ok`) or its refusal (`denied`), with `who.username` `agent:<name>` (authenticated by the sidecar's merge audit token) and the PR, head sha, reason and the sidecar's `reportedApprover` and `reportedReviewer` in `request` |
 | `GET /api/agents/{name}` | one agent for the agent drawer (#344): the fields of `GET /api/agents`, plus `pods` (`name`, `phase`, `ready`, `restarts`, `started`, `reason`), `waitingOn` (items of kind `approval`, `usage-pause`, `paused`, `blocked` or `invalid`), `recentJobs` and `guide` (the harness guide that the operator writes). Only for `agentdev-admins` members: `permission` (#505), the permission mode `mode` (`dontAsk` or `auto`) and the classifier rules `autoMode` (`allow`, `softDeny`, `environment`). An `agentdev-admins` member sees every agent. Other users see only agents with a repository where they have write access. For other agents the API gives 404. |
 | `GET /api/platform` | the health of the platform for the Platform page (#344). Only `agentdev-admins` (403 for other users). It gives `version`, `checked` and `components`: `api`, `router`, `operator`, `claude-proxy`, `authentik`, `forge-token`, `egress-proxy` and `agent-pool`. Each has `status` (`ok`, `degraded`, `down`, `absent`, `unknown`), `detail` and a `command` to look deeper. It gives no Secret values. |
 | `GET /api/jobs` | the jobs for the Work board (#345), newest update first. A job is one issue handed to an agent and the PR of the agent for it. Fields: `id`, `agent`, `repo`, `forge`, `issue`, `pr`, `title` (untrusted text), `url`, `prUrl`, `phase` (`queued`, `build`, `review`, `done`), `outcome` (`merged` or `closed`, for `done`), `created`, `updated`, `closed`. Filters: `agent`, `repo`, `phase`, `scope`, `limit` (1..500, default 100), `cursor`. `unavailable` lists the repositories the forge did not answer for. The source is the forge, read with the API's read-only credential and kept for 90 s, plus the pending Approval objects (phase `build`). It never reads agent output, botboard or the worker state. After 90 s, the API sends the kept data at once and reads the forge again in the background (#519). Data older than 10 min is not sent: the request waits for the forge. The API reads at most 8 repositories at the same time. Same visibility as the agent drawer. |
@@ -2482,41 +2482,78 @@ Cost: the forwarding rule costs approximately $18 each month; Cloud Armor adds a
 
 ## Gated merge of the agent's own PRs
 
-Off by default: agents never merge. To let one agent merge its **own** PRs after you approve them (#578):
+Off by default: agents never merge. To let one agent merge its **own** PRs after you approve them (#578, #608):
 
 ```yaml
 spec:
   merge:
-    mode: gated            # off (default) | gated
-    approvers: [your-login] # required with gated: whose approval counts
+    mode: gated               # off (default) | gated
+    approvers: [your-login]   # required with gated: whose approval counts (at most 20)
+    reviewers: [reviewer-login] # required with gated: whose "Reviewer: OK at <sha>" comment counts (at most 16)
 ```
+
+In `instance.yml` (and `kind_agents_merge` on kind, #606) set the same on the agent:
+
+```yaml
+agents:
+  - {name: alice, user: alice, repos: my-org/my-repo,
+     merge: {mode: gated, approvers: [your-login], reviewers: [reviewer-login]}}
+```
+
+`approvers` and `reviewers` are GitHub logins (letters, digits and `-`, no `[bot]` logins). The operator marks the
+agent `invalid` when `mode: gated` has no approvers or no reviewers, or when a reviewer is the agent's own forge
+login. The playbook refuses the same settings before it renders.
 
 The forge sidecar (`POST /merge`, `images/forge/merge.go`) reads everything from GitHub with its own credential and
 merges only when all hold:
 
-1. The PR is open, not a draft, opened by the agent from `agent/<name>/*` of the same repository, into the default
-   branch (or another branch of the same agent).
+1. The PR is open, not a draft, opened by the agent from its own `agent/<name>/*` branch, against the default branch.
 2. The latest deciding review of an `approvers` login is `APPROVED` on the exact head commit. A dismissed approval, an
    approval of an earlier commit, or an approval by anyone else (other collaborators, bots, the agent) never counts.
    No reviewer's latest review requests changes.
-3. Every check run and commit status on the head passed, and GitHub reports the PR mergeable under the branch rules.
-4. No approval request of the agent on the PR is open, and changes to protected paths have a person's approval.
+3. A `reviewers` login wrote a PR comment whose body **starts with** exactly `Reviewer: OK at <sha>`, with `<sha>`
+   the full 40-character head commit that the sidecar reads from GitHub at the merge (#608). If the latest verdict of
+   a `reviewers` login for the head is `Reviewer: changes needed at <sha>`, the merge is refused. These comments do
+   not count: comments by the agent itself, by logins not in `reviewers`, edited comments, comments with the line
+   further down or quoted, verdicts for another commit (stale), and review bodies.
+4. Every check run and commit status on the head passed, and at least one check run completed (#608). A head without
+   check runs is refused; a commit status alone does not count. GitHub reports the PR mergeable under the branch rules.
+5. No approval request of the agent on the PR is open, and changes to protected paths have a person's approval.
 
-The merge call pins the head sha and always makes a merge commit (squash and rebase are not available: the repository rule is merge commits only); the agent sends only the PR number. Each merge prints
-an `AGENTDEV_AUDIT` line with `action: agent-merge` (PR, sha, approver, checks); a refusal is a `merge-refused`
-security event. A PR that is not ready (a check pending) is retried on the next loop pass without an event.
+Right before the merge call the sidecar reads the head again; if it moved, the merge waits for the next pass. The
+merge call pins the head sha and always makes a merge commit (squash and rebase are not available: the repository
+rule is merge commits only); the agent sends only the PR number. A refusal is a `merge-refused` security event with
+the reason (for example `no comment starting with "Reviewer: OK at <sha>"`, `for another commit, stale`, `in edited
+comments`, `no completed check run`). A PR that is not ready (a check pending, mergeability not computed) is retried
+on the next loop pass without an event.
+
+The reviewer writes its verdict as the start of a new PR comment, for example:
+
+```text
+Reviewer: OK at 0123456789abcdef0123456789abcdef01234567
+```
+
+Audit: the sidecar prints an `AGENTDEV_AUDIT` line with `action: agent-merge` for each merge and each refusal, and
+sends it to the API's internal listener (`POST /internal/merges/<agent>`, #608). The sidecar authenticates with a
+projected token of the agent's service account (audience `agentdev-merge-audit`, 10 minutes), which the operator
+mounts only in the forge container of a gated agent, never in the agent container or a chat pod. The API checks it
+with TokenReview (ClusterRole `agentdev-api-tokenreview`, tokenreviews create only), takes the agent from the token,
+and accepts the record only from a running pod of that agent, for a repository of that agent. It writes an
+`agent-merge` entry in the audit log: `result` is `ok` for a merge and `denied` for a refusal, `who.username` is
+`agent:<name>`, and `request` has the agent's repository, PR, head sha, base, checks, merge commit, `result`
+(`merged` or `refused`), the `reason`, and `reportedApprover` and `reportedReviewer` with `source: forge-sidecar`.
+The approver and reviewer are what the sidecar reported, not checked by the API: the PR's reviews and comments on
+the forge are the authoritative record. To see the merges of an agent, do
+`curl -H "Authorization: Bearer <token>" "https://<api host>/api/audit?agent=<name>"` (admin group). When the API is
+not available, the sidecar log line is the only record.
 
 Gitea: not supported. The sidecar logs that the endpoint stays off; the agent never merges there.
 
-WARNING: With `mode: gated`, the owner approval starts the merge. The sidecar does not look for the independent
-`Reviewer: OK at <sha>` line that `CLAUDE.md` §4 requires. On a repository that follows `CLAUDE.md`, approve a PR
-only after the reviewer line names its current head.
+CAUTION: A reviewer must be independent of the agent. Do not give a reviewer login to the agent's own GitHub App or
+user. A repository without CI never gets a gated merge. The sidecar does not know which checks are required. Thus,
+set required checks in branch protection.
 
-A head commit with no check runs and no commit statuses passes the check step. Then only `mergeable_state` and
-branch protection stop a merge before the checks start. Thus, set required checks in branch protection.
-
-Keep branch protection on the default branch (required review, dismiss stale approvals, required checks). On kind and
-in `instance.yml` the field is not wired yet: set it on the `Agent` object (`kubectl edit agent <name>`).
+Keep branch protection on the default branch (required review, dismiss stale approvals, required checks).
 
 ## Security events
 

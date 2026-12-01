@@ -111,7 +111,7 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 		// drain (#174): the pod's own annotations, where the operator (or an admin) sets agentdev/drain
 		{Name: "podinfo", VolumeSource: corev1.VolumeSource{DownwardAPI: &corev1.DownwardAPIVolumeSource{DefaultMode: ptr.To[int32](0o444),
 			Items: []corev1.DownwardAPIVolumeFile{{Path: "annotations", FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "metadata.annotations"}}}}}}}
-	p.Volumes = append(append(p.Volumes, r.proxyTokenVolumes()...), r.brokerTokenVolumes()...)
+	p.Volumes = append(append(append(p.Volumes, r.proxyTokenVolumes()...), r.brokerTokenVolumes()...), mergeAuditTokenVolumes(a)...)
 	forgeURL, publicURL := r.D.ForgeURL, r.D.ForgePublicURL
 	// forge credentials, only for the forge container: a Gitea token, or the GitHub App (#2) from the same per-agent
 	// Secret agent-<name> (so the CEL binding of R21 still holds)
@@ -144,6 +144,7 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 		tcMounts = []corev1.VolumeMount{toolchainMount()}
 		forgeMounts = append(forgeMounts, toolchainMount())
 	}
+	forgeMounts = append(forgeMounts, mergeAuditTokenMounts(a)...) // #608: forge only, never the agent container
 	common := []corev1.EnvVar{env("FORGE_URL", forgeURL), env("FORGE_USER", n), env("AGENT_NAME", n), env("REPO", a.Spec.Repo),
 		env("WAKE_FILE", "/state/agent-wake"), env("FORGE_API", "http://127.0.0.1:7070")}
 	// the kubelet creates a missing subPath directory as root; created here first, it belongs to the agent (uid 1000)
@@ -211,7 +212,7 @@ func (r *AgentReconciler) render(a *v1.Agent, s *appsv1.StatefulSet, psecs ...v1
 			env("APPROVALS", r.D.approvals()), env("APPROVALS_URL", r.D.ApprovalsURL), env("APPROVAL_TIMEOUT_MINUTES", r.D.ApprovalTimeout),
 			env("CLAUDE_PROXY_URL", r.D.ClaudeProxyURL), // #310: cost approvals read the job state from GET /status
 			secretKey("WAKE_TOKEN", forgeSecret, true), secretKey("REGISTER_TOKEN", forgeSecret, true),
-		), append(forgeCreds, mergeEnv(a)...)...),
+		), append(append(forgeCreds, mergeEnv(a)...), mergeAuditEnv(a)...)...),
 		// the router's wake calls land here; the agent container has no listener any more
 		Ports:        []corev1.ContainerPort{{Name: "webhook", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts: forgeMounts,
@@ -357,11 +358,25 @@ func mergeValid(a *v1.Agent) string {
 			return "spec.merge.approvers: not a forge login"
 		}
 	}
+	if m.Mode == "gated" && len(m.Reviewers) == 0 {
+		return "spec.merge.reviewers: mode gated needs the logins whose \"Reviewer: OK at <sha>\" line allows a merge"
+	}
+	if len(m.Reviewers) > 16 {
+		return "spec.merge.reviewers: at most 16"
+	}
+	for _, l := range m.Reviewers {
+		if !mergeLoginRe.MatchString(l) {
+			return "spec.merge.reviewers: not a forge login"
+		}
+		if strings.EqualFold(l, a.Name) { // the agent's forge login (FORGE_USER) is its name
+			return "spec.merge.reviewers: the agent's own forge login cannot be its reviewer"
+		}
+	}
 	return ""
 }
 
 // mergeEnv passes spec.merge (#578) to the forge sidecar and the worker as MERGE_MODE=gated and
-// MERGE_APPROVERS; the sidecar always merges with a merge commit (the loop asks the sidecar only after an owner approved, so other
+// MERGE_APPROVERS and MERGE_REVIEWERS (#608); the sidecar always merges with a merge commit (the loop asks the sidecar only after an owner approved, so other
 // reviews are no security event; the sidecar decides). Nothing with mode
 // off or unset, so the pod template of an agent without the field is unchanged (no restart on upgrade).
 func mergeEnv(a *v1.Agent) []corev1.EnvVar {
@@ -369,7 +384,8 @@ func mergeEnv(a *v1.Agent) []corev1.EnvVar {
 	if m == nil || m.Mode != "gated" {
 		return nil
 	}
-	return []corev1.EnvVar{{Name: "MERGE_MODE", Value: "gated"}, {Name: "MERGE_APPROVERS", Value: strings.Join(m.Approvers, ",")}}
+	return []corev1.EnvVar{{Name: "MERGE_MODE", Value: "gated"}, {Name: "MERGE_APPROVERS", Value: strings.Join(m.Approvers, ",")},
+		{Name: "MERGE_REVIEWERS", Value: strings.Join(m.Reviewers, ",")}}
 }
 
 // diagnosticsEnv passes spec.diagnostics to the worker (#588): DIAG_RESOURCES=true and DIAG_INTERVAL_SECONDS turn on
@@ -620,4 +636,39 @@ func (d Defaults) validateEphemeral() error {
 		return fmt.Errorf("FORGE_EPHEMERAL_LIMIT (%s) must be at least FORGE_MIRROR_LIMIT (%s): the git mirror counts against the forge sidecar's limit", limit.String(), mirror.String())
 	}
 	return nil
+}
+
+// Merge audit identity (#608, review of #641): the forge sidecar of a gated agent reports each merge and refusal to
+// POST /internal/merges/<agent> on the API with a projected token of the agent's service account, audience
+// agentdev-merge-audit, 10 minutes, renewed by the kubelet. Only the forge container mounts it (the agent container
+// shares the pod address, so the address alone cannot tell the sidecar from the model), and the API checks it with
+// TokenReview. Nothing without spec.merge gated, so the pod template of other agents is unchanged.
+const (
+	mergeAuditTokenVolume   = "merge-audit-token"
+	MergeAuditTokenDir      = "/var/run/secrets/agentdev/merge-audit"
+	mergeAuditTokenAudience = "agentdev-merge-audit"
+)
+
+func mergeAuditTokenVolumes(a *v1.Agent) []corev1.Volume {
+	if mergeEnv(a) == nil {
+		return nil
+	}
+	return []corev1.Volume{{Name: mergeAuditTokenVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+		DefaultMode: ptr.To[int32](0o444), // as the other projected tokens: the forge runs as uid 1001; only it mounts the volume
+		Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
+			Audience: mergeAuditTokenAudience, ExpirationSeconds: ptr.To[int64](proxyTokenSeconds), Path: "token"}}}}}}}
+}
+
+func mergeAuditTokenMounts(a *v1.Agent) []corev1.VolumeMount {
+	if mergeEnv(a) == nil {
+		return nil
+	}
+	return []corev1.VolumeMount{{Name: mergeAuditTokenVolume, MountPath: MergeAuditTokenDir, ReadOnly: true}}
+}
+
+func mergeAuditEnv(a *v1.Agent) []corev1.EnvVar {
+	if mergeEnv(a) == nil {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "MERGE_AUDIT_TOKEN_FILE", Value: MergeAuditTokenDir + "/token"}}
 }

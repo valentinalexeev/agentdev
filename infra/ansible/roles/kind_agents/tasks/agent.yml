@@ -102,6 +102,8 @@
                 if kind_agents_agent in kind_agents_toolchain else {})
                 | combine({'egressHosts': kind_agents_agent_hosts[kind_agents_agent]}
                 if kind_agents_agent_hosts[kind_agents_agent] | default([]) | length > 0 else {})
+                | combine({'merge': kind_agents_merge[kind_agents_agent]}
+                if kind_agents_merge[kind_agents_agent] | default({}) else {})
                 | combine({'retries': kind_agents_retries[kind_agents_agent]}
                 if kind_agents_retries[kind_agents_agent] | default({}) else {})
                 | combine({'diagnostics': kind_agents_diagnostics[kind_agents_agent]}

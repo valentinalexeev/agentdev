@@ -1,4 +1,4 @@
-# Render checks of templates/agents.j2 (#496, #499, #564, #599, #616): agents[].tools.allow becomes the Agent's
+# Render checks of templates/agents.j2 (#496, #499, #564, #599, #606, #616): agents[].tools.allow becomes the Agent's
 # spec.tools.allow; an agent without it gets no spec.tools (no new env, no restart on upgrade). The same for the
 # toolchain, the model, the effort, the own egress hosts, the retries and the diagnostics.
 # Run: ansible-playbook infra/ansible/tests/agents_render.yml
@@ -23,6 +23,9 @@
       - {name: gina, repos: [o/g], retries: {infrastructure: 4}, diagnostics: {resources: true, intervalSeconds: 30}}
       - {name: hank, repos: [o/h], retries: {}, diagnostics: {}}
       - {name: ivy, repos: [o/i], retries: {infrastructure: 0}}
+      - {name: lena, repos: [o/l], merge: {mode: gated, approvers: [owner], reviewers: [rev-a, rev-b]}}
+      - {name: mona, repos: [o/m], merge: {mode: "off"}}
+      - {name: nils, repos: [o/n], merge: {}}
   tasks:
     - name: Render the Agent objects
       ansible.builtin.set_fact:
@@ -60,6 +63,14 @@
           - "'model' not in t_agents.frank and 'effort' not in t_agents.frank"
           - t_agents.erin.model == 'claude-opus-5-5'
           - t_agents.erin.effort == 'high'
+
+    - name: "Only an agent with merge settings gets spec.merge (#606, #608)"
+      ansible.builtin.assert:
+        that:
+          - "'merge' not in t_agents.alice"
+          - "'merge' not in t_agents.nils"
+          - "t_agents.lena.merge == {'mode': 'gated', 'approvers': ['owner'], 'reviewers': ['rev-a', 'rev-b']}"
+          - "t_agents.mona.merge == {'mode': 'off'}"
 
     - name: Only an agent with retries or diagnostics gets spec.retries, spec.diagnostics (#616)
       ansible.builtin.assert:
