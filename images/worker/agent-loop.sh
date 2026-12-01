@@ -1570,8 +1570,9 @@ failed_checks() {
 # merge_own_pr <pr> (#578): with MERGE_MODE=gated (the operator sets it from the Agent's spec.merge, never from the
 # repository or issue text) the loop asks the sidecar to merge its own PR. It asks only when the forge shows an
 # approval of the current head commit by an owner (MERGE_APPROVERS) and no request for changes, so a PR that waits for review is not a
-# security event; the sidecar checks everything again from the forge (images/forge/merge.go) and decides. 0: merged.
-# A PR that is not ready (HTTP 409: a check is pending, an approval request is open) gets seen/pr-N.merge-retry and is
+# security event; the sidecar checks everything again from the forge (images/forge/merge.go), also the reviewer line of
+# MERGE_REVIEWERS (#608), and decides. 0: merged.
+# A PR that is not ready (HTTP 409: a check is pending, no reviewer line yet, an approval request is open) gets seen/pr-N.merge-retry and is
 # asked again on each pass, also when nothing on the PR changed.
 merge_own_pr() {
   [[ "${MERGE_MODE:-off}" == gated && "${FORGE_KIND}" == github && "$1" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
@@ -1590,7 +1591,7 @@ merge_own_pr() {
   code=$(curl -sS -m 180 -o "${out}" -w '%{http_code}' -X POST -H "X-Agentdev-Job: pr-${pr}" "${FORGE_API}/merge?pr=${pr}" 2>/dev/null)
   local why; why=$(head -c 300 "${out}" | tr -d '\r\n'); rm -f "${out}"
   case "${code}" in
-    200) log "PR #${pr}: merged at ${sha:0:12} (a person approved this head, checks passed)"; rm -f "${retry}"; return 0 ;;
+    200) log "PR #${pr}: merged at ${sha:0:12} (a person approved this head, a reviewer passed it, checks passed)"; rm -f "${retry}"; return 0 ;;
     409) log "PR #${pr}: approved, the merge waits: ${why}"; touch "${retry}" ;;
     404) log "PR #${pr}: approved, but the sidecar has no merge endpoint (merge mode off there)"; rm -f "${retry}" ;;
     *)   log "PR #${pr}: merge refused (HTTP ${code}): ${why}"; rm -f "${retry}" ;;

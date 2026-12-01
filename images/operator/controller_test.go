@@ -618,16 +618,16 @@ func TestModelEffortInvalidRefused(t *testing.T) {
 	}
 }
 
-// #578: spec.merge gated reaches the forge sidecar and the worker (MERGE_MODE, MERGE_APPROVERS); never MERGE_METHOD (always a merge commit); off or
+// #578: spec.merge gated reaches the forge sidecar and the worker (MERGE_MODE, MERGE_APPROVERS, MERGE_REVIEWERS #608); never MERGE_METHOD (always a merge commit); off or
 // unset: no variable in either container (pod template unchanged).
 func TestMergeFromSpec(t *testing.T) {
 	r, c := setup(t, agent("alice", nil),
 		agent("bob", func(a *v1.Agent) {
-			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}}
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev-bot[bot]"}}
 		}),
 		agent("carol", func(a *v1.Agent) { a.Spec.Merge = &v1.AgentMerge{Mode: "off"} }),
 		agent("dave", func(a *v1.Agent) {
-			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner", "co-owner"}}
+			a.Spec.Merge = &v1.AgentMerge{Mode: "gated", Approvers: []string{"owner", "co-owner"}, Reviewers: []string{"carol", "rev-bot[bot]"}}
 		}))
 	for _, n := range []string{"alice", "bob", "carol", "dave"} {
 		reconcile(t, r, n)
@@ -645,10 +645,14 @@ func TestMergeFromSpec(t *testing.T) {
 		}
 		return "<unset>"
 	}
-	for _, tc := range []struct{ agent, worker, mode, method, approvers string }{
-		{"alice", "<unset>", "<unset>", "<unset>", "<unset>"}, {"bob", "gated", "gated", "<unset>", "owner"},
-		{"carol", "<unset>", "<unset>", "<unset>", "<unset>"}, {"dave", "gated", "gated", "<unset>", "owner,co-owner"},
+	for _, tc := range []struct{ agent, worker, mode, method, approvers, reviewers string }{
+		{"alice", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"}, {"bob", "gated", "gated", "<unset>", "owner", "rev-bot[bot]"},
+		{"carol", "<unset>", "<unset>", "<unset>", "<unset>", "<unset>"},
+		{"dave", "gated", "gated", "<unset>", "owner,co-owner", "carol,rev-bot[bot]"},
 	} {
+		if got := forgeEnv(getSTS(t, c, tc.agent), "MERGE_REVIEWERS"); got != tc.reviewers {
+			t.Errorf("%s: forge MERGE_REVIEWERS = %q, want %q", tc.agent, got, tc.reviewers)
+		}
 		s := getSTS(t, c, tc.agent)
 		if got := envOf(s, "MERGE_MODE"); got != tc.worker {
 			t.Errorf("%s: worker MERGE_MODE = %q, want %q", tc.agent, got, tc.worker)
@@ -675,7 +679,13 @@ func TestMergeInvalidRefused(t *testing.T) {
 	for name, m := range map[string]*v1.AgentMerge{
 		"mode":            {Mode: "always"},
 		"gated, no owner": {Mode: "gated"},
-		"bad approver":    {Mode: "gated", Approvers: []string{"owner,mallory"}},
+		"bad approver":    {Mode: "gated", Approvers: []string{"owner,mallory"}, Reviewers: []string{"rev"}},
+		// #608
+		"gated, no reviewer":  {Mode: "gated", Approvers: []string{"owner"}},
+		"bad reviewer":        {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev,mallory"}},
+		"agent as reviewer":   {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"Mallory"}},
+		"too many reviewers":  {Mode: "gated", Approvers: []string{"owner"}, Reviewers: strings.Split(strings.Repeat("r,", 21)[:41], ",")},
+		"reviewer bad suffix": {Mode: "gated", Approvers: []string{"owner"}, Reviewers: []string{"rev[app]"}},
 	} {
 		r, c := setup(t, agent("mallory", func(a *v1.Agent) { a.Spec.Merge = m }))
 		reconcile(t, r, "mallory")

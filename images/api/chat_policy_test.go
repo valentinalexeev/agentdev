@@ -552,6 +552,7 @@ func TestChatPodOfGatedAgentHasNoMerge(t *testing.T) {
 			if agent.Spec.Containers[i].Name == "forge" {
 				agent.Spec.Containers[i].Env = append(agent.Spec.Containers[i].Env,
 					corev1.EnvVar{Name: "MERGE_MODE", Value: "gated"}, corev1.EnvVar{Name: "MERGE_APPROVERS", Value: "owner"},
+					corev1.EnvVar{Name: "MERGE_REVIEWERS", Value: "rev-bot[bot]"},
 					corev1.EnvVar{Name: "MERGE_METHOD", Value: "merge"})
 			}
 		}

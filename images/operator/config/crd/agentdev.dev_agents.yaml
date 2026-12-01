@@ -158,6 +158,16 @@ spec:
                     - "off"
                     - gated
                     type: string
+                  reviewers:
+                    description: |-
+                      Forge logins of the independent reviewers (#608). Required with mode gated: the merge also needs a PR comment by
+                      one of them with the line "Reviewer: OK at <sha>" for the exact head commit. A GitHub App reviewer is its bot
+                      login (name[bot]). Never the agent's own login: the sidecar ignores lines by the agent.
+                    items:
+                      pattern: ^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$
+                      type: string
+                    maxItems: 20
+                    type: array
                 required:
                 - mode
                 type: object
