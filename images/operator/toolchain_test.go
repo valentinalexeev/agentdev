@@ -301,3 +301,43 @@ func TestToolchainCatalogue(t *testing.T) {
 		t.Errorf("hosts = %s", got)
 	}
 }
+
+// #565: the terraform, gcloud and aws-cli presets render the official URLs that toolchain-install.sh accepts, with
+// their kind, PATH entry and download host. No version is in the catalogue yet, so the setup hosts do not change and
+// an Agent that names one is invalid with the CRD field name.
+func TestToolchainInfraPresets(t *testing.T) {
+	const a, b = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, c := range []struct {
+		p               preset
+		kind, bin, host string
+		amd64, arm64    string
+	}{
+		{terraformPreset("1.14.0", a, b), "zip", "terraform/bin", "releases.hashicorp.com",
+			"https://releases.hashicorp.com/terraform/1.14.0/terraform_1.14.0_linux_amd64.zip",
+			"https://releases.hashicorp.com/terraform/1.14.0/terraform_1.14.0_linux_arm64.zip"},
+		{gcloudPreset("550.0.0", a, b), "tar", "gcloud/bin", "dl.google.com",
+			"https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-550.0.0-linux-x86_64.tar.gz",
+			"https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-550.0.0-linux-arm.tar.gz"},
+		{awsCliPreset("2.32.0", a, b), "awscli", "aws-cli/bin", "awscli.amazonaws.com",
+			"https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.32.0.zip",
+			"https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.32.0.zip"},
+	} {
+		p := c.p
+		if p.Kind != c.kind || p.Bin != c.bin || len(p.Verify) == 0 || len(p.allow) == 0 || len(p.hosts) != 1 || p.hosts[0] != c.host {
+			t.Errorf("%s: %+v", p.Name, p)
+		}
+		if p.Arch["amd64"] != (download{c.amd64, a}) || p.Arch["arm64"] != (download{c.arm64, b}) {
+			t.Errorf("%s: arch %+v", p.Name, p.Arch)
+		}
+		if _, ok := toolchainCatalogue[p.Name]; ok {
+			t.Errorf("%s: in the catalogue without checked versions", p.Name)
+		}
+	}
+	if got := strings.Join(ToolchainHosts(), " "); got != "dl.google.com static.rust-lang.org" {
+		t.Errorf("hosts = %s", got)
+	}
+	_, msg := presetsOf(&v1.AgentToolchain{Presets: v1.ToolchainPresets{AwsCli: "2.32.0"}})
+	if !strings.Contains(msg, "spec.toolchain.presets.awsCli: version \"2.32.0\" is not in the catalogue") {
+		t.Errorf("aws-cli message = %q", msg)
+	}
+}

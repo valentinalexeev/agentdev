@@ -61,7 +61,7 @@ type download struct {
 type preset struct {
 	Name    string              `json:"name"`
 	Version string              `json:"version"`
-	Kind    string              `json:"kind"` // tar | rustup (images/worker/toolchain-install.sh)
+	Kind    string              `json:"kind"` // tar | zip | awscli | rustup (images/worker/toolchain-install.sh)
 	Arch    map[string]download `json:"arch"`
 	Bin     string              `json:"bin"`    // PATH entry below the toolchain, also for verify
 	Verify  []string            `json:"verify"` // must exit 0 after the install
@@ -110,6 +110,42 @@ func rustPreset(v string) preset {
 			"RUSTUP_TOOLCHAIN": v}}
 }
 
+// Infrastructure CLIs (#565): terraform, gcloud and aws-cli. Their versions go into toolchainCatalogue under these names
+// once each archive is checked against the vendor's signed checksums (HashiCorp SHA256SUMS, Google's published SHA-256,
+// the AWS CLI PGP signature), with the download host in setup_egress_hosts. Until then no version is in the catalogue,
+// and a custom toolchain of the same name keeps working.
+
+func terraformPreset(v, amd64, arm64 string) preset {
+	u := "https://releases.hashicorp.com/terraform/" + v + "/terraform_" + v + "_linux_"
+	return preset{Name: "terraform", Version: v, Kind: "zip", Bin: "terraform/bin", Verify: []string{"terraform", "version"},
+		Arch:  map[string]download{"amd64": {u + "amd64.zip", amd64}, "arm64": {u + "arm64.zip", arm64}},
+		hosts: []string{"releases.hashicorp.com"},
+		allow: []string{"Bash(terraform fmt:*)", "Bash(terraform validate:*)", "Bash(terraform version:*)"},
+		// no update check against checkpoint-api.hashicorp.com
+		env: map[string]string{"CHECKPOINT_DISABLE": "1"}}
+}
+
+func gcloudPreset(v, amd64, arm64 string) preset {
+	u := "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-" + v + "-linux-"
+	return preset{Name: "gcloud", Version: v, Kind: "tar", Bin: "gcloud/bin", Verify: []string{"gcloud", "version"},
+		Arch:  map[string]download{"amd64": {u + "x86_64.tar.gz", amd64}, "arm64": {u + "arm.tar.gz", arm64}},
+		hosts: []string{"dl.google.com"},
+		allow: []string{"Bash(gcloud version:*)"},
+		// the configuration lives in the agent's cache (the install is read-only); no prompts, no component updates
+		env: map[string]string{"CLOUDSDK_CONFIG": "/state/cache/gcloud", "CLOUDSDK_CORE_DISABLE_PROMPTS": "1",
+			"CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true"}}
+}
+
+func awsCliPreset(v, amd64, arm64 string) preset {
+	u := "https://awscli.amazonaws.com/awscli-exe-linux-"
+	return preset{Name: "aws-cli", Version: v, Kind: "awscli", Bin: "aws-cli/bin", Verify: []string{"aws", "--version"},
+		Arch:  map[string]download{"amd64": {u + "x86_64-" + v + ".zip", amd64}, "arm64": {u + "aarch64-" + v + ".zip", arm64}},
+		hosts: []string{"awscli.amazonaws.com"},
+		allow: []string{"Bash(aws --version:*)"},
+		// no pager: the agent's shell has no terminal
+		env: map[string]string{"AWS_PAGER": ""}}
+}
+
 // ToolchainHosts lists the download hosts of every preset (for the setup proxy ACL and the docs).
 func ToolchainHosts() []string {
 	seen := map[string]bool{}
@@ -130,16 +166,19 @@ func ToolchainHosts() []string {
 
 var toolchainPathRE = regexp.MustCompile(`^\$TOOLCHAIN(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`)
 
-// presetsOf: the catalogue entries of the Agent, in a fixed order (go, rust). ok=false names the first unknown version.
+// presetsOf: the catalogue entries of the Agent, in a fixed order (go, rust, terraform, gcloud, aws-cli). The message
+// names the first unknown version.
 func presetsOf(t *v1.AgentToolchain) ([]preset, string) {
 	var out []preset
-	for _, pv := range []struct{ name, version string }{{"go", t.Presets.Go}, {"rust", t.Presets.Rust}} {
+	for _, pv := range []struct{ name, field, version string }{{"go", "go", t.Presets.Go}, {"rust", "rust", t.Presets.Rust},
+		{"terraform", "terraform", t.Presets.Terraform}, {"gcloud", "gcloud", t.Presets.Gcloud},
+		{"aws-cli", "awsCli", t.Presets.AwsCli}} {
 		if pv.version == "" {
 			continue
 		}
 		p, ok := toolchainCatalogue[pv.name][pv.version]
 		if !ok {
-			return nil, fmt.Sprintf("spec.toolchain.presets.%s: version %q is not in the catalogue of this agentdev release", pv.name, pv.version)
+			return nil, fmt.Sprintf("spec.toolchain.presets.%s: version %q is not in the catalogue of this agentdev release", pv.field, pv.version)
 		}
 		out = append(out, p)
 	}

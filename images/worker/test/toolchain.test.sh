@@ -6,7 +6,8 @@
 # closed, symlinks are refused, old keys are removed. Review of #537: a spec cannot choose the command that runs (verify,
 # kind, bin), an unknown preset or a non-official URL is refused, and verify runs without the setup proxy key. #598: a
 # custom toolchain installs its tar, file and deb downloads with the script's own steps, and fails closed on a checksum
-# mismatch, a failing verify, an http URL, or a path or a symlink out of the toolchain.
+# mismatch, a failing verify, an http URL, or a path or a symlink out of the toolchain. #565: the terraform, aws-cli and
+# gcloud presets install from their archives, and the AWS CLI's own installer never runs.
 #   bash images/worker/test/toolchain.test.sh
 set -uo pipefail
 export FORGE_API=http://127.0.0.1:1   # #621: a closed port, never the forge sidecar of the pod this test may run in
@@ -155,6 +156,64 @@ for l in abs rel; do
   check "a custom archive with a symlink out of the toolchain is refused (${l})" \
     "[[ ${rc} != 0 && \$(rep reason) == StepFailed && ( \$(rep message) == *'absolute symlink'* || \$(rep message) == *'points outside'* ) ]]"
 done
+# #565: the terraform (zip), aws-cli (awscli) and gcloud (tar) presets with fake archives at the official URLs. The
+# AWS CLI bundle's aws/install must never run; only aws/dist is copied, with relative links in bin.
+if ! command -v unzip >/dev/null; then  # a stand-in where unzip is missing (the worker image has the real one)
+  cat > "${tmp}/bin/unzip" <<'EOS'
+#!/usr/bin/env python3
+import os, sys, zipfile
+a = [x for x in sys.argv[1:] if x not in ("-q", "-o")]
+z, d = a[0], a[a.index("-d") + 1]
+with zipfile.ZipFile(z) as f:
+    for i in f.infolist():
+        p = f.extract(i, d)
+        m = (i.external_attr >> 16) & 0o777
+        if m: os.chmod(p, m)
+EOS
+  chmod +x "${tmp}/bin/unzip"
+fi
+mkzip() {  # mkzip <zip> <dir>: the files below <dir>, with their modes
+  python3 -I -c 'import os,sys,zipfile
+z=zipfile.ZipFile(sys.argv[1],"w")
+for r,_,fs in os.walk(sys.argv[2]):
+  for f in fs:
+    p=os.path.join(r,f); z.write(p,os.path.relpath(p,sys.argv[2]))
+z.close()' "$1" "$2"
+}
+mkdir -p "${tmp}/tf" "${tmp}/awsb/aws/dist" "${tmp}/gc/google-cloud-sdk/bin"
+printf '#!/bin/sh\nprintf %%s "${EGRESS_SETUP_KEY:-}${HTTPS_PROXY:-}" > "%s/tfseen"\necho Terraform v1.0.0\n' "${tmp}" > "${tmp}/tf/terraform"
+printf '#!/bin/sh\ntouch "%s/aws-install-ran"\n' "${tmp}" > "${tmp}/awsb/aws/install"
+printf '#!/bin/sh\necho aws-cli/2.0.0\n' > "${tmp}/awsb/aws/dist/aws"
+printf '#!/bin/sh\n' > "${tmp}/awsb/aws/dist/aws_completer"
+printf '#!/bin/sh\necho "Google Cloud SDK 1.0.0"\n' > "${tmp}/gc/google-cloud-sdk/bin/gcloud"
+chmod +x "${tmp}/tf/terraform" "${tmp}/awsb/aws/install" "${tmp}/awsb/aws/dist/aws" "${tmp}/awsb/aws/dist/aws_completer" \
+  "${tmp}/gc/google-cloud-sdk/bin/gcloud"
+for a in amd64 arm64; do mkzip "${tmp}/terraform_1.0.0_linux_${a}.zip" "${tmp}/tf"; done
+for a in x86_64 aarch64; do mkzip "${tmp}/awscli-exe-linux-${a}-2.0.0.zip" "${tmp}/awsb"; done
+for a in x86_64 arm; do tar -czf "${tmp}/google-cloud-cli-1.0.0-linux-${a}.tar.gz" -C "${tmp}/gc" google-cloud-sdk; done
+pspec() {  # pspec <name> <version> <amd64 file> <arm64 file> <url prefix> <epoch>: a one-preset spec
+  jq -nc --arg n "$1" --arg v "$2" --arg u "$5" --argjson e "$6" --arg a "$3" --arg b "$4" \
+    --arg sa "$(cs "$3")" --arg sb "$(cs "$4")" '{v:1,image:"worker:test",epoch:$e,path:[],presets:[{name:$n,version:$v,
+    arch:{amd64:{url:($u+$a),sha256:$sa},arm64:{url:($u+$b),sha256:$sb}}}]}'
+}
+rm -f "${tmp}/tfseen"
+run "$(pspec terraform 1.0.0 terraform_1.0.0_linux_amd64.zip terraform_1.0.0_linux_arm64.zip https://releases.hashicorp.com/terraform/1.0.0/ 30)"; rc=$?
+tkey=$(rep key)
+check "terraform installs from its zip into terraform/bin and verifies keyless (#565)" \
+  "[[ ${rc} == 0 && \$(rep reason) == Installed && -x '${TOOLCHAIN_DIR}/${tkey}/terraform/bin/terraform' && -f '${tmp}/tfseen' && ! -s '${tmp}/tfseen' ]] && grep -q 'Terraform v1.0.0' '${tmp}/err'"
+run "$(pspec aws-cli 2.0.0 awscli-exe-linux-x86_64-2.0.0.zip awscli-exe-linux-aarch64-2.0.0.zip https://awscli.amazonaws.com/ 31)"; rc=$?
+akey=$(rep key); adir="${TOOLCHAIN_DIR}/${akey}/aws-cli"
+check "aws-cli copies aws/dist with relative links in bin, and verifies (#565)" \
+  "[[ ${rc} == 0 && \$(rep reason) == Installed && -x '${adir}/dist/aws' && \$(readlink '${adir}/bin/aws') == ../dist/aws && -x '${adir}/bin/aws' ]] && grep -q 'aws-cli/2.0.0' '${tmp}/err'"
+check "the AWS CLI bundle's aws/install never runs (#565)" "[[ ! -e '${tmp}/aws-install-ran' && ! -e '${adir}/install' ]]"
+run "$(pspec aws-cli 1.0.0 awscli-exe-linux-x86_64-2.0.0.zip awscli-exe-linux-aarch64-2.0.0.zip https://awscli.amazonaws.com/ 32)"; rc=$?
+check "an aws-cli version other than 2 is refused (#565)" "[[ ${rc} != 0 && \$(rep message) == *malformed* ]]"
+run "$(pspec gcloud 1.0.0 google-cloud-cli-1.0.0-linux-x86_64.tar.gz google-cloud-cli-1.0.0-linux-arm.tar.gz https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/ 33)"; rc=$?
+gkey=$(rep key)
+check "gcloud installs from its archive into gcloud/bin and verifies (#565)" \
+  "[[ ${rc} == 0 && \$(rep reason) == Installed && -x '${TOOLCHAIN_DIR}/${gkey}/gcloud/bin/gcloud' ]] && grep -q 'Google Cloud SDK 1.0.0' '${tmp}/err'"
+run "$(pspec terraform 1.0.0 terraform_1.0.0_linux_amd64.zip terraform_1.0.0_linux_arm64.zip https://releases.hashicorp.com/terraform/1.0.1/ 34)"; rc=$?
+check "a terraform URL of another version is refused (#565)" "[[ ${rc} != 0 && \$(rep message) == *'not the official download'* ]]"
 run 'not json'; rc=$?
 check "an invalid spec fails closed" "[[ ${rc} != 0 && \$(rep reason) == Invalid ]]"
 ln -s /etc "${TOOLCHAIN_DIR}/planted"

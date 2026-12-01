@@ -330,6 +330,14 @@ installs it before the agent starts, and the agent can use it but not change it.
 |--------|----------|----------------|-------------------|
 | `go` | 1.27.4, 1.26.11 | `dl.google.com` | `GOTOOLCHAIN=local`, `GOPATH` and `GOMODCACHE` under `/state/cache/go` |
 | `rust` | 1.100.0 (rustup, profile minimal) | `static.rust-lang.org` | `RUSTUP_HOME` read-only, `CARGO_HOME=/state/cache/cargo` |
+| `terraform` | none yet (#565) | `releases.hashicorp.com` | `CHECKPOINT_DISABLE=1` |
+| `gcloud` | none yet (#565) | `dl.google.com` | `CLOUDSDK_CONFIG=/state/cache/gcloud`, no prompts, no update check |
+| `aws-cli` (field `awsCli`, version 2 only) | none yet (#565) | `awscli.amazonaws.com` | `AWS_PAGER` empty |
+
+NOTE: The `terraform`, `gcloud` and `aws-cli` presets have no version in this release (#565). A version is added
+only after its downloads are checked against the signed checksums of the vendor. The same release adds the download
+host to the setup egress hosts. When a version is added, a custom toolchain with the same name becomes invalid.
+Before you upgrade to that release, give such a custom toolchain a different name.
 
 1. On `kind`: set `kind_agents_toolchain` for the agent, for example `{alice: {presets: {go: "1.27.4"}}}`.
    On GKE: set `agents[].toolchain` for the agent, for example `{presets: {go: "1.27.4", rust: "1.100.0"}}`.

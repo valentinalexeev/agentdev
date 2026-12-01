@@ -2,8 +2,9 @@
 FROM node:24-bookworm-slim
 
 # xz-utils: custom toolchains (#598) unpack .tar.xz archives (for example shellcheck) in the init container toolchain
+# unzip: the terraform and aws-cli presets (#565) are zip archives
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git ripgrep curl jq procps python3 tmux xz-utils \
+ && apt-get install -y --no-install-recommends ca-certificates git ripgrep curl jq procps python3 tmux xz-utils unzip \
  && rm -rf /var/lib/apt/lists/*
 
 ARG CLAUDE_CODE_VERSION=2.1.312

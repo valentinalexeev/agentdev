@@ -69,6 +69,20 @@ preset_rules() {
       case "${ARCH}" in amd64) t=x86_64-unknown-linux-gnu;; *) t=aarch64-unknown-linux-gnu;; esac
       kind=rustup bin=cargo/bin verify=(cargo --version)
       url_ok="https://static.rust-lang.org/rustup/archive/1.29.3/${t}/rustup-init";;
+    terraform) # #565
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      kind=zip bin=terraform/bin verify=(terraform version)
+      url_ok="https://releases.hashicorp.com/terraform/$2/terraform_$2_linux_${ARCH}.zip";;
+    gcloud)    # #565: one top directory google-cloud-sdk with bin/gcloud and a bundled Python
+      [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+      case "${ARCH}" in amd64) t=x86_64;; *) t=arm;; esac
+      kind=tar bin=gcloud/bin verify=(gcloud version)
+      url_ok="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-$2-linux-${t}.tar.gz";;
+    aws-cli)   # #565: version 2 only
+      [[ "$2" =~ ^2\.[0-9]+\.[0-9]+$ ]] || return 1
+      case "${ARCH}" in amd64) t=x86_64;; *) t=aarch64;; esac
+      kind=awscli bin=aws-cli/bin verify=(aws --version)
+      url_ok="https://awscli.amazonaws.com/awscli-exe-linux-${t}-$2.zip";;
     *) return 1;;
   esac
 }
@@ -103,6 +117,16 @@ install_preset() {
   case "${kind}" in
     tar)    # an archive with one top directory, unpacked as <dir>/<name> (go: <dir>/go/bin/go)
       mkdir -p "${dir}/${name}" && keyless tar -xzf "${file}" -C "${dir}/${name}" --strip-components=1 --no-same-owner || { echo "${name}: unpack failed"; return 1; };;
+    zip)    # a zip archive of single binaries (terraform), unpacked as <dir>/<name>/bin
+      mkdir -p "${dir}/${name}/bin" && keyless unzip -q -o "${file}" -d "${dir}/${name}/bin" >&2 || { echo "${name}: unpack failed"; return 1; };;
+    awscli) # the AWS CLI v2 bundle: only its self-contained aws/dist is copied, as <dir>/aws-cli/dist, with relative
+      # links in bin. aws/install never runs: it is a script from the download, and its links are absolute, so they
+      # would break when .tmp-<key> moves to <key>.
+      rm -rf "${work}/bundle" && mkdir -p "${work}/bundle" "${dir}/${name}/bin" \
+        && keyless unzip -q "${file}" -d "${work}/bundle" >&2 && [[ -f "${work}/bundle/aws/dist/aws" ]] \
+        && cp -R "${work}/bundle/aws/dist" "${dir}/${name}/dist" && ln -s ../dist/aws "${dir}/${name}/bin/aws" \
+        && ln -s ../dist/aws_completer "${dir}/${name}/bin/aws_completer" || { echo "${name}: unpack failed"; return 1; }
+      rm -rf "${work}/bundle";;
     rustup) # the official rustup-init (URL and sha256 checked above) with a pinned toolchain, profile minimal; homes
       # inside <dir>, no PATH changes. It fetches the toolchain from static.rust-lang.org through the setup proxy.
       # Review of #537: it runs in the private temporary directory (not /state, where a planted rust-toolchain.toml
@@ -116,7 +140,8 @@ install_preset() {
   out=$(cd "${work}" && keyless -u RUSTUP_HOME -u CARGO_HOME -u RUSTUP_TOOLCHAIN -u RUSTUP_DIST_SERVER -u RUSTUP_UPDATE_ROOT \
     -u RUSTC -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC -u CARGO_BUILD_RUSTC_WRAPPER -u RUSTFLAGS \
     PATH="${dir}/${bin}:${PATH}" RUSTUP_HOME="${dir}/rustup" CARGO_HOME="${dir}/cargo" \
-    RUSTUP_TOOLCHAIN="${version}" "${verify[@]}" 2>&1) \
+    RUSTUP_TOOLCHAIN="${version}" CHECKPOINT_DISABLE=1 CLOUDSDK_CONFIG="${work}/gcloud-config" \
+    CLOUDSDK_CORE_DISABLE_PROMPTS=1 CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK=true "${verify[@]}" 2>&1) \
     || { echo "${name}: verify '${verify[*]}' failed: ${out: -500}"; return 1; }
   echo "${name}: ${out}" >&2
 }

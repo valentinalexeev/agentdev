@@ -129,7 +129,7 @@ type AgentRetries struct {
 // AgentToolchain is the agent's toolchain (#499, ADR 0010 D2). Only the administrator sets it (the Agent object).
 // The init container toolchain installs it into /state/toolchain/<key> on the agent's volume; the agent container mounts
 // /state/toolchain read-only. Custom toolchains of the deployment (#598) are defined in the operator's configuration.
-// +kubebuilder:validation:XValidation:rule="(has(self.presets) && (has(self.presets.go) || has(self.presets.rust))) || (has(self.custom) && size(self.custom) > 0)",message="spec.toolchain needs at least one preset or custom toolchain"
+// +kubebuilder:validation:XValidation:rule="(has(self.presets) && (has(self.presets.go) || has(self.presets.rust) || has(self.presets.terraform) || has(self.presets.gcloud) || has(self.presets.awsCli))) || (has(self.custom) && size(self.custom) > 0)",message="spec.toolchain needs at least one preset or custom toolchain"
 type AgentToolchain struct {
 	// Preset versions. The operator accepts only the versions of its catalogue (a changed catalogue is an agentdev
 	// release); another version makes the Agent invalid.
@@ -165,6 +165,19 @@ type ToolchainPresets struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
 	Rust string `json:"rust,omitempty"`
+	// Terraform, for example "1.14.0" (releases.hashicorp.com zip, sha256 pinned) (#565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
+	Terraform string `json:"terraform,omitempty"`
+	// Google Cloud CLI, for example "550.0.0" (dl.google.com archive with its bundled Python, sha256 pinned) (#565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+$`
+	Gcloud string `json:"gcloud,omitempty"`
+	// AWS CLI version 2, for example "2.32.0" (awscli.amazonaws.com bundle, sha256 pinned; aws/install does not run)
+	// (#565).
+	// +optional
+	// +kubebuilder:validation:Pattern=`^2\.[0-9]+\.[0-9]+$`
+	AwsCli string `json:"awsCli,omitempty"`
 }
 
 // AgentToolchainStatus is the last report of the toolchain init container (#499), read from its termination message.
