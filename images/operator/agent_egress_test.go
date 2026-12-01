@@ -124,10 +124,10 @@ func TestAgentEgressHosts(t *testing.T) {
 
 	// the guide names alice's own hosts for alice only
 	r.D.AgentEgressHosts = "pypi.org"
-	if g := r.guideText(agent("alice", withHosts(".example.org")), nil); !strings.Contains(g, "pypi.org .example.org.") {
+	if g := r.guideText(agent("alice", withHosts(".example.org")), nil, nil); !strings.Contains(g, "pypi.org .example.org.") {
 		t.Errorf("alice guide: %s", g)
 	}
-	if g := r.guideText(agent("bob", nil), nil); strings.Contains(g, "example.org") {
+	if g := r.guideText(agent("bob", nil), nil, nil); strings.Contains(g, "example.org") {
 		t.Errorf("bob guide: %s", g)
 	}
 
