@@ -374,3 +374,29 @@ func TestToolchainInfraPresets(t *testing.T) {
 		t.Errorf("terraform only: %s", msg)
 	}
 }
+
+// #645 (R140): the terraform preset allows exactly these commands. init only with the backend off: Claude Code
+// matches Bash(prefix:*) by prefix, so `terraform init -backend=false -upgrade` is allowed while `terraform init`,
+// `terraform init -backend=true` and `terraform -chdir=x init` are not.
+func TestTerraformPresetAllow(t *testing.T) {
+	p := toolchainCatalogue["terraform"]["1.17.2"]
+	want := "Bash(terraform fmt:*) Bash(terraform validate:*) Bash(terraform init -backend=false:*) Bash(terraform version:*)"
+	if got := strings.Join(p.allow, " "); got != want {
+		t.Fatalf("terraform allow = %s, want %s", got, want)
+	}
+	prefix := func(cmd string) bool {
+		for _, a := range p.allow {
+			if strings.HasPrefix(cmd, strings.TrimSuffix(strings.TrimPrefix(a, "Bash("), ":*)")) {
+				return true
+			}
+		}
+		return false
+	}
+	for cmd, ok := range map[string]bool{"terraform init -backend=false": true, "terraform init -backend=false -upgrade": true,
+		"terraform init": false, "terraform init -backend=true": false, "terraform init -upgrade": false,
+		"terraform -chdir=x init": false, "terraform plan": false, "terraform apply": false} {
+		if prefix(cmd) != ok {
+			t.Errorf("%q allowed = %v, want %v", cmd, !ok, ok)
+		}
+	}
+}

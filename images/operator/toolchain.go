@@ -105,14 +105,16 @@ var toolchainCatalogue = map[string]map[string]preset{
 // the older presets does not change.
 var presetOrder = []string{"go", "rust", "terraform", "gcloud", "awsCli"}
 
-// terraformPreset (#565): the single binary of the official zip in terraform/bin. Providers come from the agent's own
-// egress at terraform init, into its cache; the agent gets no cloud credentials from the preset.
+// terraformPreset (#565): the single binary of the official zip in terraform/bin. The agent may run only
+// `terraform init -backend=false` (#645, R140): providers and modules come from the agent's own egress allow-list
+// (R123, spec.egressHosts) into its cache, and no backend is configured, so init reaches no state store. The agent
+// gets no cloud credentials from the preset.
 func terraformPreset(v, amd64, arm64 string) preset {
 	u := "https://releases.hashicorp.com/terraform/" + v + "/terraform_" + v + "_linux_"
 	return preset{Name: "terraform", Version: v, Kind: "zip", Bin: "terraform/bin", Verify: []string{"terraform", "version"},
 		Arch:  map[string]download{"amd64": {u + "amd64.zip", amd64}, "arm64": {u + "arm64.zip", arm64}},
 		hosts: []string{"releases.hashicorp.com"},
-		allow: []string{"Bash(terraform fmt:*)", "Bash(terraform validate:*)", "Bash(terraform init:*)", "Bash(terraform version:*)"},
+		allow: []string{"Bash(terraform fmt:*)", "Bash(terraform validate:*)", "Bash(terraform init -backend=false:*)", "Bash(terraform version:*)"},
 		env: map[string]string{"CHECKPOINT_DISABLE": "1", "TF_IN_AUTOMATION": "1",
 			"TF_PLUGIN_CACHE_DIR": "/state/cache/terraform/plugins"}}
 }

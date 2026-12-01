@@ -1,0 +1,13 @@
+---
+issue: 645
+type: fix
+section: Security
+status: done
+breaking: false
+title: The terraform preset allows terraform init only with -backend=false
+components: [operator]
+---
+## Summary
+
+The `terraform` toolchain preset now adds `terraform init -backend=false` to the agent's allow-list instead of any
+`terraform init`, so an agent cannot initialize a state backend without approval (R140, `docs/admin.md`).
