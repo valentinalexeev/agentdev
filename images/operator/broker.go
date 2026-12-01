@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -374,4 +375,58 @@ func redactSources(a *v1.Agent, secrets []v1.ProjectSecret) []corev1.VolumeProje
 			Optional: ptr.To(true), Items: []corev1.KeyToPath{{Key: ProjectSecretKey, Path: ref.Name}}}})
 	}
 	return out
+}
+
+// npmrcKey: the key of agentdev-guides with the agent's npm config (#248). Agent names have no dots.
+func npmrcKey(agent string) string { return agent + ".npmrc" }
+
+// npmrcPath: where the agent container reads it (the guide volume), set as NPM_CONFIG_GLOBALCONFIG.
+const npmrcPath = "/etc/agentdev/guide/npmrc"
+
+// npmrcText: private npm registries of agent a (#248). Every broker secret in its scope with spec.broker.npmScope maps
+// that scope to the broker; npm sends the agent's projected broker token (expanded by npm from $AGENTDEV_BROKER_TOKEN,
+// which the agent sets from $AGENTDEV_BROKER_TOKEN_FILE for the npm call, so the file holds no credential; #272) and the
+// broker checks it with TokenReview and adds the registry token. Sorted by scope; when two secrets name the same scope the first
+// by name wins. "" when there is nothing to write.
+func npmrcText(brokerURL string, a *v1.Agent, secrets []v1.ProjectSecret) string {
+	if brokerURL == "" {
+		return ""
+	}
+	sorted := append([]v1.ProjectSecret(nil), secrets...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+	u, err := url.Parse(brokerURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	seen := map[string]bool{}
+	var lines []string
+	for i := range sorted {
+		ps := &sorted[i]
+		if ps.Spec.Mode != "broker" || ps.Spec.Broker == nil || !npmScopeRe.MatchString(ps.Spec.Broker.NpmScope) ||
+			!usableBy(ps, a) || !ps.DeletionTimestamp.IsZero() || seen[ps.Spec.Broker.NpmScope] || !guideWordRe.MatchString(ps.Name) {
+			continue
+		}
+		seen[ps.Spec.Broker.NpmScope] = true
+		base := strings.TrimRight(brokerURL, "/") + "/s/" + ps.Name + "/"
+		lines = append(lines, fmt.Sprintf("%s:registry=%s\n//%s%s/s/%s/:_authToken=${AGENTDEV_BROKER_TOKEN}\n",
+			ps.Spec.Broker.NpmScope, base, u.Host, strings.TrimRight(u.EscapedPath(), "/"), ps.Name))
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	sort.Strings(lines)
+	return "# private npm registries of this agent (#248), written by the operator; no credential in this file.\n" +
+		"# Run npm as: AGENTDEV_BROKER_TOKEN=$(cat \"$AGENTDEV_BROKER_TOKEN_FILE\") npm ci\n" +
+		strings.Join(lines, "")
+}
+
+var npmScopeRe = regexp.MustCompile(`^@[a-z0-9][-a-z0-9._]{0,99}$`)
+
+// npmrcEnv points npm at the operator-written config (global level: the agent's own ~/.npmrc still wins). Only with
+// the broker; the file may be absent (no private registry), which npm ignores.
+func (r *AgentReconciler) npmrcEnv() []corev1.EnvVar {
+	if r.D.BrokerURL == "" {
+		return nil
+	}
+	return []corev1.EnvVar{{Name: "NPM_CONFIG_GLOBALCONFIG", Value: npmrcPath}}
 }
