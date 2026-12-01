@@ -43,7 +43,7 @@
       vars:
         op_env: >-
           {{ (docs.gke | selectattr('kind', 'equalto', 'Deployment') | selectattr('metadata.name', 'equalto', 'agentdev-operator')
-             | first).spec.template.spec.containers[0].env | items2dict(key_name='name', value_name='value') }}
+             | first).spec.template.spec.containers[0].env | selectattr('value', 'defined') | items2dict(key_name='name', value_name='value') }}
       ansible.builtin.assert:
         that:
           - docs.gke | selectattr('kind', 'equalto', 'Secret') | list | length == 0
@@ -353,7 +353,7 @@
         op_env: >-
           {{ dict(cases.keys() | map('extract', docs) | map('selectattr', 'kind', 'equalto', 'Deployment')
              | map('selectattr', 'metadata.name', 'equalto', 'agentdev-operator') | map('first')
-             | map(attribute='spec.template.spec.containers') | map('first') | map(attribute='env')
+             | map(attribute='spec.template.spec.containers') | map('first') | map(attribute='env') | map('selectattr', 'value', 'defined')
              | map('items2dict', key_name='name', value_name='value') | zip(cases.keys()) | map('reverse')) }}
       ansible.builtin.assert:
         that:
