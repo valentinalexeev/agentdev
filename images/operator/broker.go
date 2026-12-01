@@ -226,10 +226,20 @@ func (r *AgentReconciler) brokerTokenMounts() []corev1.VolumeMount {
 	return []corev1.VolumeMount{{Name: brokerTokenVolume, MountPath: BrokerTokenDir, ReadOnly: true}}
 }
 
+// reservedEnvRe is the CRD rule of spec.env.name (TestOperatorReservedEnvMatchesCRD). Since #652 the CRD accepts an
+// unchanged name on update even when it became reserved after v1.3.0 (the list grew); such a secret is never injected
+// (reservedEnvName), the ProjectSecret gets the condition EnvNameReserved and the admin must rename it.
+var reservedEnvRe = regexp.MustCompile(`^((AGENTDEV|ANTHROPIC|CLAUDE|FORGE|GIT|GH|GITHUB|SSH|KUBE|KUBERNETES|OTEL|EGRESS|AGENT|DIAG|INFRA|MERGE|LD|DYLD|NPM_CONFIG|PIP|SSL|CURL|REQUESTS|JAVA|JDK|NODE|PYTHON|PERL|RUBY|BUNDLE|GEM)_[A-Z0-9_]*|PATH|HOME|SHELL|USER|TMPDIR|ENV|BASH_ENV|PROMPT_COMMAND|PS[0-4]|IFS|CDPATH|EDITOR|VISUAL|PAGER|GNUPGHOME|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PERL5OPT|PERL5LIB|RUBYOPT|RUBYLIB|REPO|REVIEWER|READY_ISSUE|POLL_SECONDS|IDLE_SECONDS|MAX_CONCURRENT|SCALE_TO_ZERO|ROUTER_URL|BOTBOARD_URL|APPROVALS|APPROVALS_URL|APPROVAL_TIMEOUT_MINUTES|WAKE_FILE|SELF_URL|MIRROR_DIR|USAGE_REPORTS|WAKE_TOKEN|REGISTER_TOKEN|REDACT_DIR|JOB_TIMEOUT|MAX_BUDGET_USD|MAX_TURNS)$`)
+
+// reservedEnvName: ps is in mode env and names a reserved variable (only possible for objects stored before 1.4.0).
+func reservedEnvName(ps *v1.ProjectSecret) bool {
+	return ps.Spec.Mode == "env" && ps.Spec.Env != nil && reservedEnvRe.MatchString(ps.Spec.Env.Name)
+}
+
 // secretEnv: ProjectSecrets in mode env for this agent become variables of the agent container (explicit opt-in,
 // riskAccepted, ADR 0003 D2). Optional: a value not synced yet never blocks the pod. Sorted by variable name; when two
 // secrets name the same variable the first by name wins and the other is left out. Names in taken (the variables
-// agentdev renders itself) are always left out, whatever the CRD rule lets through; shadowedSecrets reports them.
+// agentdev renders itself) and reserved names (#652) are always left out, whatever the CRD rule lets through; shadowedSecrets reports them.
 func secretEnv(a *v1.Agent, secrets []v1.ProjectSecret, taken map[string]bool) []corev1.EnvVar {
 	sorted := append([]v1.ProjectSecret(nil), secrets...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
@@ -237,7 +247,7 @@ func secretEnv(a *v1.Agent, secrets []v1.ProjectSecret, taken map[string]bool) [
 	var out []corev1.EnvVar
 	for i := range sorted {
 		ps := &sorted[i]
-		if ps.Spec.Mode != "env" || ps.Spec.Env == nil || !ps.Spec.Env.RiskAccepted || !usableBy(ps, a) || seen[ps.Spec.Env.Name] ||
+		if ps.Spec.Mode != "env" || ps.Spec.Env == nil || !ps.Spec.Env.RiskAccepted || !usableBy(ps, a) || seen[ps.Spec.Env.Name] || reservedEnvName(ps) ||
 			taken[ps.Spec.Env.Name] || taken[strings.ToLower(ps.Spec.Env.Name)] {
 			continue
 		}

@@ -247,7 +247,7 @@ func TestReservedEnvMatchesCRD(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`rule="!self\.matches\('([^']*)'\)",message="reserved variable name"`).FindSubmatch(crd)
+	m := regexp.MustCompile(`rule="\(oldSelf\.hasValue\(\) && self == oldSelf\.value\(\)\) \|\| !self\.matches\('([^']*)'\)",message="reserved variable name",optionalOldSelf=true`).FindSubmatch(crd)
 	if m == nil || string(m[1]) != envReservedRe.String() {
 		t.Fatalf("API rule differs from the CRD rule:\n api %s\n crd %s", envReservedRe, m)
 	}
@@ -273,6 +273,18 @@ func TestReservedEnvMatchesCRD(t *testing.T) {
 	for _, v := range []string{"DB_PASSWORD", "NPM_TOKEN", "SENTRY_DSN", "REPOSITORY_KEY"} {
 		if envReservedRe.MatchString(v) {
 			t.Errorf("%s reserved", v)
+		}
+	}
+}
+
+// #652: names reserved after v1.3.0 are refused on create (the API has no rename; a rename is delete and add).
+func TestCreateRefusesNewlyReservedEnv(t *testing.T) {
+	e := secretsEnv(t, "")
+	for _, n := range []string{"PYTHONPATH", "NODE_EXTRA_CA_CERTS", "JOB_TIMEOUT"} {
+		w := e.call("POST", "/api/secrets", "group",
+			`{"name":"x","scope":"project","project":"owner/x","mode":"env","env":{"name":"`+n+`","riskAccepted":true},"value":"12345678"}`)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "does not use") {
+			t.Errorf("%s: %d %s", n, w.Code, w.Body)
 		}
 	}
 }

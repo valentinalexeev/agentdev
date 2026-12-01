@@ -3560,6 +3560,21 @@ from approval text (comments, the Approval object and the web UI), also after a 
 `env` secret restarts the agents in its scope. If two secrets set the same variable for an agent, the first by name
 is used.
 
+#### Reserved names after an upgrade from 1.3 (#652)
+
+agentdev 1.4.0 reserves more names than 1.3 (for example `PYTHONPATH`, `NODE_*`, `JAVA_*`, `OTEL_*`, `SSL_*`,
+`PROMPT_COMMAND`, `REPO`, `JOB_TIMEOUT`). A secret created under 1.3 with such a name stays valid, and you can still
+update it while its name stays the same. But the operator does not give it to the agent, because these names can
+change how the agent's tools load code or trust certificates. The ProjectSecret then has the condition
+`EnvNameReserved=True` (reason `ReservedEnvName`) and one `Warning` event per generation. Find such secrets:
+
+```bash
+kubectl -n coding-agents get projectsecrets -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type=="EnvNameReserved" and .status=="True")) | .metadata.name'
+```
+
+Rename each one: delete it and add it again under a permitted name (in the web UI or `POST /api/secrets`), set the
+value again, and change the project to read the new name.
+
 ### Rules in the cluster
 
 ValidatingAdmissionPolicies (`manifests/secrets-policy.yaml.tmpl`) make sure that:
