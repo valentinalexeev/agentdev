@@ -16,6 +16,17 @@
     - name: Load the role defaults
       ansible.builtin.include_vars: ../roles/registry_cache/defaults/main.yml
 
+    # #642: group_vars/all.yml is loaded only with infra/ansible/inventory.yml, i.e. when the playbook runs from
+    # infra/ansible (ansible.cfg). Read the upstream hosts from it here, so the test passes from any directory.
+    - name: Load the registry upstream hosts of group_vars/all.yml
+      ansible.builtin.include_vars:
+        file: ../group_vars/all.yml
+        name: group_all
+
+    - name: Use them
+      ansible.builtin.set_fact:
+        registry_proxy_upstream_hosts: "{{ group_all.registry_proxy_upstream_hosts }}"
+
     - name: Render cluster mode
       ansible.builtin.set_fact:
         cl: >-
