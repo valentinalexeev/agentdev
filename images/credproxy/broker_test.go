@@ -225,6 +225,37 @@ func TestBrokerRedactsBinaryAndRefusesEncoded(t *testing.T) {
 	}
 }
 
+// Review of #272 (code scanning): an upstream that echoes the credential in a response header or trailer never
+// returns the value to the agent.
+func TestBrokerRedactsHeaders(t *testing.T) {
+	f := newBrokerFixture(t)
+	f.resp = func(w http.ResponseWriter, r *http.Request) {
+		v := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("Trailer", "X-Echo-Trailer")
+		w.Header().Set("Location", "https://elsewhere.example/?t="+v)
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", token="`+v+`"`)
+		w.Header().Set("X-"+v, "name")
+		w.Header().Set("Content-Type", "application/octet-stream") // streamed: trailers can follow
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, "ok")
+		w.Header().Set("X-Echo-Trailer", v)
+	}
+	resp, _ := f.get(t, "/s/npm/hdr", "Bearer "+brokerTok("alice"), nil)
+	for k, vs := range resp.Header {
+		if strings.Contains(strings.ToLower(k), "s3cr3t") || strings.Contains(strings.Join(vs, " "), "s3cr3t") {
+			t.Errorf("header leaks the value: %s: %v", k, vs)
+		}
+	}
+	for k, vs := range resp.Trailer {
+		if strings.Contains(strings.Join(vs, " "), "s3cr3t") {
+			t.Errorf("trailer leaks the value: %s: %v", k, vs)
+		}
+	}
+	if !strings.Contains(resp.Header.Get("Location"), "t=[redacted]") || !strings.Contains(resp.Header.Get("WWW-Authenticate"), `token="[redacted]"`) {
+		t.Errorf("headers not redacted: %v", resp.Header)
+	}
+}
+
 func TestRedactStreamSmallReads(t *testing.T) {
 	src := strings.Repeat("ab", 10) + "s3cr3t-value" + "tail" + "s3cr3t-value"
 	r := redactStream(io.NopCloser(iotest.OneByteReader(strings.NewReader(src))), "s3cr3t-value")
