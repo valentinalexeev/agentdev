@@ -72,6 +72,8 @@ type preset struct {
 
 // toolchainCatalogue: name -> version -> preset. Adding a version or a preset is an agentdev release. The SHA-256 values
 // are the ones published by go.dev and static.rust-lang.org; rustup-init 1.29.3 installs the pinned Rust toolchain.
+// The preset names are also in operator_preset_names (infra/ansible/roles/operator/defaults/main.yml):
+// TestAnsiblePresetNamesMatchCatalogue keeps the two in sync.
 var toolchainCatalogue = map[string]map[string]preset{
 	"go": {
 		"1.27.4": goPreset("1.27.4", "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",

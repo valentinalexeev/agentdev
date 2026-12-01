@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"sort"
 	"strings"
 	"testing"
 
@@ -349,5 +351,49 @@ func TestCustomToolchainDefaultUnchanged(t *testing.T) {
 		if string(b0) != string(b1) {
 			t.Errorf("pod template changed with TOOLCHAINS set:\n%s\n%s", b0, b1)
 		}
+	}
+}
+
+// #565: every built-in preset name is refused as a custom toolchain name with the reserved message. awsCli matters
+// most: its camel case differs from the aws-cli spelling elsewhere.
+func TestCustomToolchainPresetNamesReserved(t *testing.T) {
+	for _, name := range []string{"terraform", "gcloud", "awsCli", "go", "rust"} {
+		raw := strings.Replace(shellTools(), `{"shell-tools":`, `{"`+name+`":`, 1)
+		cat, err := parseToolchains(raw, testSetupHosts)
+		if err != nil {
+			t.Fatalf("%s: whole document refused: %v", name, err)
+		}
+		tc := cat[name]
+		if tc == nil {
+			t.Fatalf("%s: not in the parsed catalogue: %+v", name, cat)
+		}
+		if !strings.Contains(tc.err, "reserved for a built-in preset") {
+			t.Errorf("%s: error %q does not say the name is reserved for a built-in preset", name, tc.err)
+		}
+	}
+}
+
+// #565: the Ansible operator role refuses the same names before the operator sees them. Its list
+// (operator_preset_names) must match the preset names of toolchainCatalogue.
+func TestAnsiblePresetNamesMatchCatalogue(t *testing.T) {
+	raw, err := os.ReadFile("../../infra/ansible/roles/operator/defaults/main.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defaults struct {
+		Names []string `json:"operator_preset_names"`
+	}
+	if err := yaml.Unmarshal(raw, &defaults); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for n := range toolchainCatalogue {
+		want = append(want, n)
+	}
+	sort.Strings(want)
+	got := append([]string(nil), defaults.Names...)
+	sort.Strings(got)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("operator_preset_names %v, toolchainCatalogue %v: keep them in sync", got, want)
 	}
 }
