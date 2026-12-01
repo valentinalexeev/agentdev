@@ -29,6 +29,10 @@
             {
               "key": "alice",
               "path": "guide.md"
+            },
+            {
+              "key": "alice.npmrc",
+              "path": "npmrc"
             }
           ],
           "defaultMode": 292,
@@ -261,6 +265,10 @@
           {
             "name": "AGENTDEV_BROKER_TOKEN_FILE",
             "value": "/var/run/secrets/agentdev/broker/token"
+          },
+          {
+            "name": "NPM_CONFIG_GLOBALCONFIG",
+            "value": "/etc/agentdev/guide/npmrc"
           }
         ],
         "resources": {
