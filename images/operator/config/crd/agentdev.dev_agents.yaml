@@ -279,6 +279,17 @@ spec:
                       Preset versions. The operator accepts only the versions of its catalogue (a changed catalogue is an agentdev
                       release); another version makes the Agent invalid.
                     properties:
+                      awsCli:
+                        description: |-
+                          AWS CLI v2, for example "2.42.7" (awscli.amazonaws.com bundle, PGP signature checked before the sha256 was
+                          pinned; #565). Only v2.
+                        pattern: ^2\.[0-9]+\.[0-9]+$
+                        type: string
+                      gcloud:
+                        description: 'Google Cloud CLI (gcloud), for example "594.0.1"
+                          (dl.google.com archive, sha256 pinned; #565).'
+                        pattern: ^[0-9]+\.[0-9]+\.[0-9]+$
+                        type: string
                       go:
                         description: Go, for example "1.27.4" (go.dev archive, sha256
                           pinned in the operator).
@@ -287,6 +298,11 @@ spec:
                       rust:
                         description: Rust, for example "1.100.0" (rustup with this
                           toolchain, profile minimal; rustup-init sha256 pinned).
+                        pattern: ^[0-9]+\.[0-9]+\.[0-9]+$
+                        type: string
+                      terraform:
+                        description: 'Terraform, for example "1.17.2" (releases.hashicorp.com
+                          zip, sha256 from HashiCorp''s signed SHA256SUMS; #565).'
                         pattern: ^[0-9]+\.[0-9]+\.[0-9]+$
                         type: string
                     type: object
@@ -298,8 +314,10 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - message: spec.toolchain needs at least one preset or custom toolchain
-                  rule: (has(self.presets) && (has(self.presets.go) || has(self.presets.rust)))
-                    || (has(self.custom) && size(self.custom) > 0)
+                  rule: (has(self.presets) && (has(self.presets.go) || has(self.presets.rust)
+                    || has(self.presets.terraform) || has(self.presets.gcloud) ||
+                    has(self.presets.awsCli))) || (has(self.custom) && size(self.custom)
+                    > 0)
               tools:
                 description: 'Tools added to the worker''s default allow-list for
                   this agent (#496, ADR 0010 D1). Unset: the default only.'

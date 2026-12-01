@@ -19,7 +19,7 @@ const (
 	sumB = "2222222222222222222222222222222222222222222222222222222222222222"
 	sumC = "3333333333333333333333333333333333333333333333333333333333333333"
 	// the setup egress allow-list of the tests: the presets' hosts plus the admin's additions
-	testSetupHosts = "dl.google.com static.rust-lang.org .github.com .githubusercontent.com deb.debian.org"
+	testSetupHosts = "dl.google.com static.rust-lang.org releases.hashicorp.com awscli.amazonaws.com .github.com .githubusercontent.com deb.debian.org"
 )
 
 // shellTools is the #598 acceptance example: bats, make and shellcheck for one agent through instance config alone.

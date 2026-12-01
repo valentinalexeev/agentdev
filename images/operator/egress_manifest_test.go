@@ -70,7 +70,7 @@ func TestEgressManifest(t *testing.T) {
 		"169.254.0.0/16", "::ffff:0:0/96", "64:ff9b::/96",
 		"http_access deny all\n",
 		// #499: setup hosts only with the toolchain init container's credential
-		"acl setup_hosts dstdomain -n dl.google.com static.rust-lang.org\n",
+		"acl setup_hosts dstdomain -n awscli.amazonaws.com dl.google.com releases.hashicorp.com static.rust-lang.org\n",
 		// #598: the setup client first, so a custom toolchain can download from a forge host (github.com); the agent
 		// container, without either credential, is still refused both
 		"http_access allow setup_hosts setup_client\nhttp_access allow forge_hosts forge_client\nhttp_access deny forge_hosts\nhttp_access deny setup_hosts\n",
