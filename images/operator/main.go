@@ -234,7 +234,8 @@ func main() {
 	if store := os.Getenv("SECRETS_STORE"); store != "" {
 		psr := &ProjectSecretReconciler{Client: mgr.GetClient(), NS: ns, Store: store,
 			Refresh:  time.Duration(envInt("SECRETS_REFRESH_SECONDS", 60)) * time.Second,
-			Property: os.Getenv("SECRETS_REMOTE_PROPERTY")}
+			Property: os.Getenv("SECRETS_REMOTE_PROPERTY"),
+			Recorder: mgr.GetEventRecorderFor("agentdev-operator")} //nolint:staticcheck // core/v1 Events, as for Agents
 		if err := psr.SetupWithManager(mgr); err != nil {
 			log.Error(err, "projectsecret controller")
 			os.Exit(1)

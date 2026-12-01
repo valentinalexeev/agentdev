@@ -4,7 +4,7 @@ package main
 // value, and its RBAC has no get or list on the value Secrets (only create, update, delete; see manifests/api.yaml.tmpl).
 //
 //	GET    /api/secrets                 the ProjectSecrets the caller may manage (admin group: all), without values
-//	POST   /api/secrets                 {name, scope, project|agent, forge?, mode, broker|env, description?, value}
+//	POST   /api/secrets                 {name, scope, repo|agent, forge?, mode, broker|env, description?, value}
 //	PUT    /api/secrets/{name}/value    {value}   rotate
 //	DELETE /api/secrets/{name}          the object and the value
 //
@@ -118,7 +118,7 @@ func (v *kubeValues) DeleteValue(ctx context.Context, name string) error {
 type projectSecret struct {
 	Name        string `json:"name"`
 	Scope       string `json:"scope"`
-	Project     string `json:"project,omitempty"`
+	Repo        string `json:"repo,omitempty"`
 	Agent       string `json:"agent,omitempty"`
 	Forge       string `json:"forge"`
 	Mode        string `json:"mode"`
@@ -130,15 +130,31 @@ type projectSecret struct {
 	Phase       string `json:"phase"`
 	Message     string `json:"message,omitempty"`
 	SyncedAt    string `json:"syncedAt,omitempty"`
+	// Deprecated names the deprecated names the object uses (spec.project, scope project; #643, removed in 2.0.0
+	// by #648). Repo and Scope are already translated: repo is the effective repository, scope project reads as repo.
+	Deprecated string `json:"deprecated,omitempty"`
 }
 
 func fromPSObject(u unstructured.Unstructured) projectSecret {
 	str := func(f ...string) string { v, _, _ := unstructured.NestedString(u.Object, f...); return v }
-	p := projectSecret{Name: u.GetName(), Scope: str("spec", "scope"), Project: str("spec", "project"), Agent: str("spec", "agent"),
+	p := projectSecret{Name: u.GetName(), Scope: str("spec", "scope"), Repo: str("spec", "repo"), Agent: str("spec", "agent"),
 		Forge: str("spec", "forge"), Mode: str("spec", "mode"), Upstream: str("spec", "broker", "upstream"),
 		Header: str("spec", "broker", "header"), Scheme: str("spec", "broker", "scheme"), EnvName: str("spec", "env", "name"),
 		Description: str("spec", "description"), Phase: str("status", "phase"), Message: str("status", "message"),
 		SyncedAt: str("status", "syncedAt")}
+	// v1.3.0 objects (#643): spec.project and scope project read as repo, and say they are deprecated
+	var dep []string
+	if p.Repo == "" {
+		if old := str("spec", "project"); old != "" {
+			p.Repo = old
+			dep = append(dep, "spec.project")
+		}
+	}
+	if p.Scope == "project" {
+		p.Scope = "repo"
+		dep = append(dep, "scope project")
+	}
+	p.Deprecated = strings.Join(dep, " and ")
 	if p.Forge == "" { // objects from before spec.forge: the annotation, else gitea (the CRD default)
 		p.Forge = u.GetAnnotations()[forgeAnnotation]
 	}
@@ -162,10 +178,10 @@ type secretsAPI struct {
 // the agent's repository at creation, review of #273), so a later agent of the same name changes nothing, and the
 // operator delivers to exactly the (forge, repository) that was authorized.
 func (s *secretsAPI) repoOf(p projectSecret) (repo, forge string, err error) {
-	if p.Project == "" {
+	if p.Repo == "" {
 		return "", "", invalid("project secret without a repository")
 	}
-	return p.Project, p.Forge, nil
+	return p.Repo, p.Forge, nil
 }
 
 // bindAgent fills the repository and forge of a new scope-agent secret from the live Agent. A forge in the request
@@ -184,7 +200,7 @@ func (s *secretsAPI) bindAgent(ctx context.Context, p *projectSecret, forgeGiven
 			if forgeGiven && f != p.Forge {
 				return invalid("agent " + p.Agent + " works on " + f + ", not " + p.Forge)
 			}
-			p.Project, p.Forge = a.Repos[0], f
+			p.Repo, p.Forge = a.Repos[0], f
 			return nil
 		}
 	}
@@ -193,7 +209,7 @@ func (s *secretsAPI) bindAgent(ctx context.Context, p *projectSecret, forgeGiven
 
 func (s *secretsAPI) audit(e auditEntry, p *projectSecret) auditEntry {
 	if p != nil {
-		e.Request = map[string]any{"secret": p.Name, "scope": p.Scope, "project": p.Project, "agent": p.Agent, "mode": p.Mode,
+		e.Request = map[string]any{"secret": p.Name, "scope": p.Scope, "repo": p.Repo, "agent": p.Agent, "mode": p.Mode,
 			"forge": p.Forge, "upstream": p.Upstream, "envName": p.EnvName}
 	}
 	return e
@@ -273,7 +289,7 @@ func parseNewFields(m map[string]json.RawMessage) (projectSecret, bool, error) {
 	risk := false
 	for k := range m {
 		switch k {
-		case "name", "scope", "project", "agent", "forge", "mode", "broker", "env", "description", "value":
+		case "name", "scope", "repo", "project", "agent", "forge", "mode", "broker", "env", "description", "value":
 		default:
 			return p, false, invalid(fmt.Sprintf("unknown field %q", k))
 		}
@@ -283,6 +299,17 @@ func parseNewFields(m map[string]json.RawMessage) (projectSecret, bool, error) {
 		return p, false, invalid("name must be a DNS label (a-z, 0-9, -) of at most 50 characters")
 	}
 	p.Scope, _ = str(m, "scope")
+	// deprecated request names (#643): scope project and field project are accepted as repo; writes use spec.repo
+	if m["project"] != nil {
+		if m["repo"] != nil {
+			return p, false, invalid("set repo, not both repo and project (deprecated)")
+		}
+		m["repo"] = m["project"]
+		delete(m, "project")
+	}
+	if p.Scope == "project" {
+		p.Scope = "repo"
+	}
 	p.Forge = "gitea"
 	if f, ok := str(m, "forge"); ok {
 		p.Forge = f
@@ -291,18 +318,18 @@ func parseNewFields(m map[string]json.RawMessage) (projectSecret, bool, error) {
 		return p, false, invalid("forge must be gitea or github")
 	}
 	switch p.Scope {
-	case "project":
-		p.Project, _ = str(m, "project")
-		if !validRepo(p.Project) || m["agent"] != nil {
-			return p, false, invalid("scope project needs project (owner/name) and no agent")
+	case "repo":
+		p.Repo, _ = str(m, "repo")
+		if !validRepo(p.Repo) || m["agent"] != nil {
+			return p, false, invalid("scope repo needs repo (owner/name) and no agent")
 		}
 	case "agent":
 		p.Agent, _ = str(m, "agent")
-		if !agentNameRe.MatchString(p.Agent) || len(p.Agent) > 40 || m["project"] != nil {
-			return p, false, invalid("scope agent needs agent (an agent name) and no project")
+		if !agentNameRe.MatchString(p.Agent) || len(p.Agent) > 40 || m["repo"] != nil {
+			return p, false, invalid("scope agent needs agent (an agent name) and no repo")
 		}
 	default:
-		return p, false, invalid("scope must be project or agent")
+		return p, false, invalid("scope must be repo or agent")
 	}
 	p.Description, _ = str(m, "description")
 	if len(p.Description) > 200 {
@@ -351,8 +378,8 @@ func parseNewFields(m map[string]json.RawMessage) (projectSecret, bool, error) {
 
 func psObject(p projectSecret, risk bool) *unstructured.Unstructured {
 	spec := map[string]any{"scope": p.Scope, "mode": p.Mode, "forge": p.Forge}
-	if p.Project != "" {
-		spec["project"] = p.Project
+	if p.Repo != "" {
+		spec["repo"] = p.Repo
 	}
 	if p.Agent != "" {
 		spec["agent"] = p.Agent
