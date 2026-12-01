@@ -44,7 +44,7 @@ func (e *tenv) value(t *testing.T, name string) string {
 	return string(s.Data["value"])
 }
 
-const npmBody = `{"name":"npm","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://npm.example.com"},"value":"tok-SECRET-123"}`
+const npmBody = `{"name":"npm","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://npm.example.com"},"value":"tok-SECRET-123"}`
 
 func TestSecretsAuthorization(t *testing.T) {
 	gitea := fakeGitea(t)
@@ -92,17 +92,17 @@ func TestSecretsAuthorization(t *testing.T) {
 func TestSecretsValidation(t *testing.T) {
 	e := secretsEnv(t, "")
 	cases := map[string]string{
-		"reserved env":   `{"name":"x","scope":"project","project":"owner/x","mode":"env","env":{"name":"ANTHROPIC_API_KEY","riskAccepted":true},"value":"v"}`,
-		"env no risk":    `{"name":"x","scope":"project","project":"owner/x","mode":"env","env":{"name":"DB_PASSWORD"},"value":"v"}`,
-		"http upstream":  `{"name":"x","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"http://h.example"},"value":"v"}`,
-		"both modes":     `{"name":"x","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://h"},"env":{"name":"A"},"value":"v"}`,
-		"no value":       `{"name":"x","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"}}`,
-		"blank value":    `{"name":"x","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"  "}`,
-		"bad name":       `{"name":"X_Y","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
-		"scope mismatch": `{"name":"x","scope":"project","agent":"alice","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
-		"unknown field":  `{"name":"x","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v","status":{}}`,
-		"bad scheme":     `{"name":"x","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example","scheme":"digest"},"value":"v"}`,
-		"traversal repo": `{"name":"x","scope":"project","project":"../x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"reserved env":   `{"name":"x","scope":"repo","repo":"owner/x","mode":"env","env":{"name":"ANTHROPIC_API_KEY","riskAccepted":true},"value":"v"}`,
+		"env no risk":    `{"name":"x","scope":"repo","repo":"owner/x","mode":"env","env":{"name":"DB_PASSWORD"},"value":"v"}`,
+		"http upstream":  `{"name":"x","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"http://h.example"},"value":"v"}`,
+		"both modes":     `{"name":"x","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h"},"env":{"name":"A"},"value":"v"}`,
+		"no value":       `{"name":"x","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"}}`,
+		"blank value":    `{"name":"x","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"  "}`,
+		"bad name":       `{"name":"X_Y","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"scope mismatch": `{"name":"x","scope":"repo","agent":"alice","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"unknown field":  `{"name":"x","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v","status":{}}`,
+		"bad scheme":     `{"name":"x","scope":"repo","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example","scheme":"digest"},"value":"v"}`,
+		"traversal repo": `{"name":"x","scope":"repo","repo":"../x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
 	}
 	for name, body := range cases {
 		if w := e.call("POST", "/api/secrets", "group", body); w.Code != 400 {
@@ -156,7 +156,7 @@ func TestSecretsRotateListDelete(t *testing.T) {
 
 func TestSecretsObject(t *testing.T) {
 	e := secretsEnv(t, "")
-	body := `{"name":"db","scope":"project","project":"owner/x","forge":"gitea","mode":"env","env":{"name":"DB_PASSWORD","riskAccepted":true},"description":"test db","value":"pw-123456"}`
+	body := `{"name":"db","scope":"repo","repo":"owner/x","forge":"gitea","mode":"env","env":{"name":"DB_PASSWORD","riskAccepted":true},"description":"test db","value":"pw-123456"}`
 	if w := e.call("POST", "/api/secrets", "group", body); w.Code != 201 {
 		t.Fatal(w.Body)
 	}
@@ -179,7 +179,7 @@ func jsonOf(v any) string {
 // acme/app: the forge is stored in spec.forge and the operator matches on it (images/operator usableBy).
 func TestSecretsForgeIsStored(t *testing.T) {
 	e := secretsEnv(t, "")
-	body := `{"name":"gh","scope":"project","project":"owner/x","forge":"github","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v-123456789"}`
+	body := `{"name":"gh","scope":"repo","repo":"owner/x","forge":"github","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v-123456789"}`
 	if w := e.call("POST", "/api/secrets", "group", body); w.Code != 201 {
 		t.Fatal(w.Body)
 	}
@@ -212,8 +212,8 @@ func TestSecretsAgentScopeBindsRepo(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 	u, _ := e.k.GetPS(context.Background(), "a1")
-	if p, _, _ := unstructured.NestedString(u.Object, "spec", "project"); p != "owner/x" {
-		t.Fatalf("spec.project %q", p)
+	if p, _, _ := unstructured.NestedString(u.Object, "spec", "repo"); p != "owner/x" {
+		t.Fatalf("spec.repo %q", p)
 	}
 	// alice is recreated for another repository, where nobody in the fake forge is admin
 	if err := e.k.d.Resource(agentsGVR).Namespace("coding-agents").Delete(context.Background(), "alice", metav1.DeleteOptions{}); err != nil {
@@ -234,7 +234,7 @@ func TestSecretsAgentScopeBindsRepo(t *testing.T) {
 func TestSecretsShortEnvValueRefused(t *testing.T) {
 	e := secretsEnv(t, "")
 	w := e.call("POST", "/api/secrets", "group",
-		`{"name":"pin","scope":"project","project":"owner/x","mode":"env","env":{"name":"DB_PIN","riskAccepted":true},"value":"123456"}`)
+		`{"name":"pin","scope":"repo","repo":"owner/x","mode":"env","env":{"name":"DB_PIN","riskAccepted":true},"value":"123456"}`)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "at least 8") {
 		t.Errorf("short env value: %d %s", w.Code, w.Body)
 	}
@@ -277,12 +277,52 @@ func TestReservedEnvMatchesCRD(t *testing.T) {
 	}
 }
 
+// #643: the deprecated request names project and scope project are accepted and written as spec.repo and scope repo;
+// a v1.3.0 object (spec.project, scope project) reads as repo and says it is deprecated; nothing broader is accepted.
+func TestSecretsDeprecatedProject(t *testing.T) {
+	gitea := fakeGitea(t)
+	defer gitea.Close()
+	e := secretsEnv(t, gitea.URL)
+	old := `{"name":"npm","scope":"project","project":"owner/x","mode":"broker","broker":{"upstream":"https://npm.example.com"},"value":"tok-SECRET-123"}`
+	if w := e.call("POST", "/api/secrets", "admin", old); w.Code != 201 {
+		t.Fatal(w.Body)
+	}
+	u, _ := e.k.GetPS(context.Background(), "npm")
+	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
+	if spec["repo"] != "owner/x" || spec["scope"] != "repo" || spec["project"] != nil {
+		t.Errorf("spec %v: writes must use spec.repo and scope repo", spec)
+	}
+	for name, body := range map[string]string{
+		"both":          `{"name":"x","scope":"repo","repo":"owner/x","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"agent+project": `{"name":"x","scope":"agent","agent":"alice","project":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"bad project":   `{"name":"x","scope":"project","project":"../x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+		"other scope":   `{"name":"x","scope":"instance","repo":"owner/x","mode":"broker","broker":{"upstream":"https://h.example"},"value":"v"}`,
+	} {
+		if w := e.call("POST", "/api/secrets", "admin", body); w.Code != 400 {
+			t.Errorf("%s: status %d %s", name, w.Code, w.Body)
+		}
+	}
+
+	v130 := unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "legacy"},
+		"spec": map[string]any{"scope": "project", "project": "owner/x", "forge": "gitea", "mode": "broker"}}}
+	p := fromPSObject(v130)
+	if p.Repo != "owner/x" || p.Scope != "repo" || p.Deprecated != "spec.project and scope project" {
+		t.Errorf("v1.3.0 object read as %+v", p)
+	}
+	if b := jsonOf(p); strings.Contains(b, `"project"`) || !strings.Contains(b, `"deprecated":"spec.project and scope project"`) {
+		t.Errorf("json %s", b)
+	}
+	if p := fromPSObject(*u); p.Deprecated != "" {
+		t.Errorf("new object deprecated: %q", p.Deprecated)
+	}
+}
+
 // #652: names reserved after v1.3.0 are refused on create (the API has no rename; a rename is delete and add).
 func TestCreateRefusesNewlyReservedEnv(t *testing.T) {
 	e := secretsEnv(t, "")
 	for _, n := range []string{"PYTHONPATH", "NODE_EXTRA_CA_CERTS", "JOB_TIMEOUT"} {
 		w := e.call("POST", "/api/secrets", "group",
-			`{"name":"x","scope":"project","project":"owner/x","mode":"env","env":{"name":"`+n+`","riskAccepted":true},"value":"12345678"}`)
+			`{"name":"x","scope":"repo","repo":"owner/x","mode":"env","env":{"name":"`+n+`","riskAccepted":true},"value":"12345678"}`)
 		if w.Code != 400 || !strings.Contains(w.Body.String(), "does not use") {
 			t.Errorf("%s: %d %s", n, w.Code, w.Body)
 		}

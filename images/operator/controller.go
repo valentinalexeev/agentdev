@@ -51,6 +51,9 @@ type Defaults struct {
 	AgentEgressHosts, ExecNS string
 	// RegistryProxy (#203, REGISTRY_PROXY): off, cluster or artifact_registry; the guide names the cache when it is on
 	RegistryProxy string
+	// RegistryUpstreamHosts (#625, REGISTRY_UPSTREAM_HOSTS, space separated): the public registries the cache replaces
+	// (registry_proxy_upstream_hosts). While RegistryProxy is on, an agent's own egress hosts never cover them.
+	RegistryUpstreamHosts string
 	// ServerChecks (#206, OBS_MCP_PROBES): obs-mcp is deployed with PROBE_URL, so the guide may list server checks
 	ServerChecks bool
 	// ephemeral-storage of agent pods (#251 part 3): agent request and limit, forge mirror emptyDir and forge limit;

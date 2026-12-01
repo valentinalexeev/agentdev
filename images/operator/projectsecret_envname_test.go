@@ -8,56 +8,14 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
-	apiextv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation/field"
-	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/yaml"
 
 	v1 "github.com/valentinalexeev/agentdev/images/operator/api/v1alpha1"
 )
-
-// envNameCEL runs the CEL rules of the generated ProjectSecret CRD on spec (and oldSpec for an update) the way the
-// API server does (approach of TestProjectSecretCRDDeprecatedProject, #647).
-func envNameCEL(t *testing.T, spec, oldSpec map[string]any) []string {
-	t.Helper()
-	b, err := os.ReadFile("config/crd/agentdev.dev_projectsecrets.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var crd apiextv1.CustomResourceDefinition
-	if err := yaml.Unmarshal(b, &crd); err != nil {
-		t.Fatal(err)
-	}
-	var internal apiextensions.JSONSchemaProps
-	if err := apiextv1.Convert_v1_JSONSchemaProps_To_apiextensions_JSONSchemaProps(crd.Spec.Versions[0].Schema.OpenAPIV3Schema, &internal, nil); err != nil {
-		t.Fatal(err)
-	}
-	s, err := schema.NewStructural(&internal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrap := func(sp map[string]any) map[string]any {
-		return map[string]any{"apiVersion": "agentdev.dev/v1alpha1", "kind": "ProjectSecret", "metadata": map[string]any{"name": "db"}, "spec": sp}
-	}
-	var old any
-	if oldSpec != nil {
-		old = wrap(oldSpec)
-	}
-	errs, _ := cel.NewValidator(s, true, celconfig.PerCallLimit).Validate(context.Background(), field.NewPath("root"), s, wrap(spec), old, celconfig.RuntimeCELCostBudget)
-	var out []string
-	for _, e := range errs {
-		out = append(out, e.Error())
-	}
-	return out
-}
 
 func envSpec(name, desc string) map[string]any {
 	m := map[string]any{"scope": "project", "project": "acme/app", "forge": "gitea", "mode": "env",
@@ -83,20 +41,20 @@ func TestProjectSecretEnvNameV130Update(t *testing.T) {
 			t.Fatalf("%s is not reserved now", n)
 		}
 		v130 := envSpec(n, "")
-		if errs := envNameCEL(t, envSpec(n, "rotated"), v130); len(errs) != 0 {
+		if errs := psSpecValidate(t, envSpec(n, "rotated"), v130); len(errs) != 0 {
 			t.Errorf("%s: update of a v1.3.0 object refused: %v", n, errs)
 		}
-		if errs := strings.Join(envNameCEL(t, v130, nil), "; "); !strings.Contains(errs, "reserved variable name") {
+		if errs := strings.Join(psSpecValidate(t, v130, nil), "; "); !strings.Contains(errs, "reserved variable name") {
 			t.Errorf("%s: new object not refused: %q", n, errs)
 		}
-		if errs := strings.Join(envNameCEL(t, v130, envSpec("DB_PASSWORD", "")), "; "); !strings.Contains(errs, "reserved variable name") {
+		if errs := strings.Join(psSpecValidate(t, v130, envSpec("DB_PASSWORD", "")), "; "); !strings.Contains(errs, "reserved variable name") {
 			t.Errorf("%s: rename to a reserved name not refused: %q", n, errs)
 		}
 	}
-	if errs := envNameCEL(t, envSpec("DB_PASSWORD", ""), nil); len(errs) != 0 {
+	if errs := psSpecValidate(t, envSpec("DB_PASSWORD", ""), nil); len(errs) != 0 {
 		t.Errorf("allowed name refused: %v", errs)
 	}
-	if errs := envNameCEL(t, envSpec("SENTRY_DSN", ""), envSpec("PYTHONPATH", "")); len(errs) != 0 {
+	if errs := psSpecValidate(t, envSpec("SENTRY_DSN", ""), envSpec("PYTHONPATH", "")); len(errs) != 0 {
 		t.Errorf("rename away from a reserved name refused: %v", errs)
 	}
 }
@@ -147,11 +105,8 @@ func TestProjectSecretReservedEnvName(t *testing.T) {
 	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != "ReservedEnvName" || !strings.Contains(cond.Message, "PYTHONPATH") {
 		t.Fatalf("condition: %+v", cond)
 	}
-	if n := len(rec.Events); n != 1 {
-		t.Fatalf("want one event, got %d", n)
-	}
-	if e := <-rec.Events; !strings.HasPrefix(e, corev1.EventTypeWarning+" ReservedEnvName ") {
-		t.Errorf("event %q", e)
+	if n := reservedEvents(rec); n != 1 {
+		t.Fatalf("want one ReservedEnvName event, got %d", n)
 	}
 
 	// renamed (new generation): condition False, no further event
@@ -168,7 +123,22 @@ func TestProjectSecretReservedEnvName(t *testing.T) {
 	if cond := meta.FindStatusCondition(have.Status.Conditions, EnvNameReservedCondition); cond == nil || cond.Status != metav1.ConditionFalse {
 		t.Errorf("after rename: %+v", cond)
 	}
-	if len(rec.Events) != 0 {
-		t.Errorf("event after rename")
+	if n := reservedEvents(rec); n != 0 {
+		t.Errorf("%d ReservedEnvName events after rename", n)
+	}
+}
+
+// reservedEvents drains rec and counts the ReservedEnvName Warnings (a v1.3.0 object also gets Deprecated, #643).
+func reservedEvents(rec *record.FakeRecorder) int {
+	n := 0
+	for {
+		select {
+		case e := <-rec.Events:
+			if strings.HasPrefix(e, corev1.EventTypeWarning+" ReservedEnvName ") {
+				n++
+			}
+		default:
+			return n
+		}
 	}
 }
