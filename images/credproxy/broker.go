@@ -39,7 +39,7 @@ type route struct {
 	Upstream string   `json:"upstream"`
 	Header   string   `json:"header"`
 	Scheme   string   `json:"scheme"` // bearer, basic, raw
-	Agents   []string `json:"agents"` // agents allowed to use it (scope project: the agents of the repository)
+	Agents   []string `json:"agents"` // agents allowed to use it (scope repo: the agents of the repository)
 }
 
 var (

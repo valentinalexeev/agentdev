@@ -59,6 +59,20 @@ func newTestSSHD(t *testing.T, userCA ssh.PublicKey) *testSSHD {
 	return s
 }
 
+// setHostCert changes the host certificate while the serve goroutines may read it (#618: no data race under -race).
+func (s *testSSHD) setHostCert(c *ssh.Certificate) {
+	s.mu.Lock()
+	s.hostCert = c
+	s.mu.Unlock()
+}
+
+// seen returns copies of the accepted key IDs and the commands run, read under the lock.
+func (s *testSSHD) seen() ([]string, []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.keyIDs...), append([]string(nil), s.commands...)
+}
+
 func (s *testSSHD) serve(c net.Conn) {
 	defer c.Close()
 	checker := &ssh.CertChecker{IsUserAuthority: func(a ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), s.userCA.Marshal()) },
@@ -78,8 +92,11 @@ func (s *testSSHD) serve(c net.Conn) {
 		}
 		return nil, fmt.Errorf("no principal for %s", m.User())
 	}}
-	if s.hostCert != nil {
-		cs, _ := ssh.NewCertSigner(s.hostCert, s.hostKey)
+	s.mu.Lock()
+	hc := s.hostCert
+	s.mu.Unlock()
+	if hc != nil {
+		cs, _ := ssh.NewCertSigner(hc, s.hostKey)
 		cfg.AddHostKey(cs)
 	}
 	cfg.AddHostKey(s.hostKey)
@@ -172,7 +189,7 @@ func TestSSHTargetEnrolment(t *testing.T) {
 	}
 	// the admin applies the snippet: the server now presents the certificate
 	pk, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(o.Status.HostCertificate))
-	srv.hostCert = pk.(*ssh.Certificate)
+	srv.setHostCert(pk.(*ssh.Certificate))
 	e.PollAll(context.Background())
 	o = get()
 	if o.Status.Phase != "Ready" || !strings.HasPrefix(o.Status.Message, sshProbeMarker+" user=agentdev-check") {
@@ -199,7 +216,7 @@ func TestSSHTargetEnrolment(t *testing.T) {
 	bad := *srv.hostCert
 	bad.Signature = nil
 	_ = bad.SignCert(rand.Reader, rogue)
-	srv.hostCert = &bad
+	srv.setHostCert(&bad)
 	o.Status.LastProbe = &metav1.Time{Time: time.Now().Add(-time.Hour)}
 	_ = c.Status().Update(context.Background(), o)
 	e.PollAll(context.Background())
@@ -209,7 +226,7 @@ func TestSSHTargetEnrolment(t *testing.T) {
 	// the server swaps its host key: mismatch, certificate dropped
 	_, k3, _ := ed25519.GenerateKey(rand.Reader)
 	srv.hostKey, _ = ssh.NewSignerFromKey(k3)
-	srv.hostCert = nil
+	srv.setHostCert(nil)
 	e.PollAll(context.Background())
 	if o = get(); o.Status.Phase != "HostKeyMismatch" || o.Status.HostCertificate != "" {
 		t.Fatalf("swapped key: %+v", o.Status)

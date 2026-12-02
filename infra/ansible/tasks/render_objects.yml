@@ -33,6 +33,11 @@
     quiet: true
 
 # #570: a bad effort fails here, not late at the CRD apply. The model rule is tasks/model_check.yml (tasks/checks.yml).
+- name: Check the rollout settings (#176)
+  ansible.builtin.include_tasks: rollout_check.yml
+  vars:
+    rollout_check: "{{ rollout | default({}) }}"
+
 - name: Check the effort of the agents
   ansible.builtin.assert:
     that:
@@ -45,20 +50,6 @@
     t_efforts: >-
       {{ ([claude_effort | default('', true)] + (agents | default([]) | map(attribute='effort', default='') | list))
          | map('string') | select | list }}
-
-# #176: the operator falls back to the defaults on a bad rollout value, which hides a typo. The kind check is
-# roles/operator/tasks/rollout_values.yml.
-- name: Check the rollout settings
-  ansible.builtin.assert:
-    that:
-      - (rollout.canary | default('') | string) is match('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$')
-      - (rollout.max_unavailable | default(1) | string) is match('^[1-9][0-9]{0,4}$')
-      - (rollout.gate_seconds | default(120) | string) is match('^[1-9][0-9]{0,5}$')
-      - (rollout.gate_timeout_minutes | default(15) | string) is match('^[1-9][0-9]{0,4}$')
-    fail_msg: >-
-      rollout: canary is empty or an agent name, max_unavailable, gate_seconds and gate_timeout_minutes are whole
-      numbers of 1 or more (docs/admin.md, Upgrade an instance). Found: {{ rollout | default({}) }}
-    quiet: true
 
 - name: Egress hosts as FQDNNetworkPolicy matches (agents' proxy and executor proxy)
   ansible.builtin.set_fact:
@@ -231,6 +222,7 @@
         # harness guide (#206): the same list as the agents' egress proxy, for the text only
         AGENT_EGRESS_HOSTS: "{{ agent_egress_hosts }}"
         REGISTRY_PROXY: "{{ registry_proxy }}"   # harness guide (#206): names the registry cache (#203)
+        REGISTRY_UPSTREAM_HOSTS: "{{ registry_proxy_upstream_hosts | join(' ') }}"   # #625
         # harness guide (#206): obs-mcp offers server_checks (PROBE_URL), so the guide may list the checks
         OBS_MCP_PROBES: "{{ ((obs_mcp.enabled | default(false) | bool) and (obs_mcp.server_checks | default(true) | bool)) | string | lower }}"
         # custom toolchains (#598): the JSON as the content of a YAML double-quoted string (a JSON string without quotes);

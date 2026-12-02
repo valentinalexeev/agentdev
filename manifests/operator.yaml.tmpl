@@ -26,8 +26,9 @@ rules:   # same rules as the generated images/operator/config/rbac/role.yaml, sc
 - {apiGroups: [""], resources: [configmaps], verbs: [create]}   # create cannot be narrowed by name
 - {apiGroups: [""], resources: [configmaps], resourceNames: [agentdev-security-positions], verbs: [get, update]}
 # approvals (#67, #69): create from the forge sidecar's request line and for executor applies, prune; the decision
-# (status) is the API's only
-- {apiGroups: [agentdev.dev], resources: [approvals], verbs: [get, list, watch, create, delete]}
+# (status) is the API's only. update: a probe approval is marked consumed (annotation, #618); the spec is immutable
+# (CRD rule) and the status is a subresource, so update cannot change what was approved or the decision
+- {apiGroups: [agentdev.dev], resources: [approvals], verbs: [get, list, watch, create, update, delete]}
 # subscription usage limits (#93): state and pauses (written), thresholds set through the API (read only)
 - {apiGroups: [""], resources: [configmaps], resourceNames: [agentdev-usage], verbs: [get, update]}
 - {apiGroups: [""], resources: [configmaps], resourceNames: [agentdev-usage-settings], verbs: [get]}
@@ -229,6 +230,7 @@ spec:
         - {name: EGRESS_PROXY, value: "${EGRESS_PROXY}"}   # agents' HTTPS_PROXY (#65); empty = none
         - {name: AGENT_EGRESS_HOSTS, value: "${AGENT_EGRESS_HOSTS}"}   # #206: listed in the harness guide; the proxy enforces its own list
         - {name: REGISTRY_PROXY, value: "${REGISTRY_PROXY}"}   # #206/#203: off, cluster, artifact_registry; named in the harness guide
+        - {name: REGISTRY_UPSTREAM_HOSTS, value: "${REGISTRY_UPSTREAM_HOSTS}"}   # #625: no agent's own host covers them while the cache is on
         - {name: OBS_MCP_PROBES, value: "${OBS_MCP_PROBES}"}   # #206: true when obs-mcp has PROBE_URL; the guide lists server checks only then
         # custom toolchains of the deployment (#598): JSON, escaped for this double-quoted string; their download hosts
         # must be in SETUP_EGRESS_HOSTS, the same list as the egress-setup-proxy ACL (manifests/egress.yaml.tmpl)

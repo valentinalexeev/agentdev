@@ -1,0 +1,43 @@
+---
+# Rollout settings (#176, #262 review): tasks/rollout_check.yml accepts the defaults and sane values, and refuses a
+# canary count below one (max_unavailable 0), a zero or negative or huge gate, and a non-integer.
+# Run: ansible-playbook infra/ansible/tests/rollout_check.yml
+- name: Rollout settings check (#176)
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load the defaults (group_vars rollout and the operator role's operator_rollout)
+      ansible.builtin.include_vars: {file: ../group_vars/all.yml, name: t_all}
+
+    - name: Load the operator role defaults
+      ansible.builtin.include_vars: ../roles/operator/defaults/main.yml
+
+    - name: The defaults pass (GKE path)
+      ansible.builtin.include_tasks: ../tasks/rollout_check.yml
+      vars: {rollout_check: "{{ t_all.rollout }}"}
+
+    - name: The defaults pass (kind path)
+      ansible.builtin.include_tasks: ../tasks/rollout_check.yml
+      vars: {rollout_check: "{{ operator_rollout }}"}
+
+    - name: Sane values pass
+      ansible.builtin.include_tasks: ../tasks/rollout_check.yml
+      vars: {rollout_check: {canary: bob, max_unavailable: "3", gate_seconds: 600, gate_timeout_minutes: 60}}
+
+    - name: Each bad value fails
+      ansible.builtin.include_tasks: tasks/rollout_check_refused.yml
+      loop:
+        - {max_unavailable: 0}
+        - {max_unavailable: -1}
+        - {max_unavailable: 1000}
+        - {max_unavailable: "two"}
+        - {max_unavailable: 1.5}
+        - {gate_seconds: 0}
+        - {gate_seconds: -5}
+        - {gate_seconds: 86400}
+        - {gate_seconds: "2m"}
+        - {gate_timeout_minutes: 0}
+        - {gate_timeout_minutes: 100000}
+        - {gate_timeout_minutes: "abc"}
+        - {canary: "Bad_Name"}
+      loop_control: {loop_var: bad}

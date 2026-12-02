@@ -1,0 +1,25 @@
+---
+# #176 / #262 review: the rolling rollout settings. Both render paths run this file: tasks/render_objects.yml (GKE,
+# `rollout:`) and roles/operator (kind, `operator_rollout`). The operator would fall back to its defaults on a bad
+# value; failing here makes a typo visible instead. Input: rollout_check (the mapping). tests/rollout_check.yml runs it.
+- name: Check the rollout settings (#176)
+  ansible.builtin.assert:
+    that:
+      - rollout_check is mapping
+      - (rollout_check.canary | default('', true) | string) is match('^([a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?)?$')
+      - (rollout_check.max_unavailable | default(1) | string) is match('^[0-9]{1,3}$')
+      - (rollout_check.max_unavailable | default(1) | int) >= 1
+      - (rollout_check.max_unavailable | default(1) | int) <= 100
+      - (rollout_check.gate_seconds | default(120) | string) is match('^[0-9]{1,5}$')
+      - (rollout_check.gate_seconds | default(120) | int) >= 10
+      - (rollout_check.gate_seconds | default(120) | int) <= 3600
+      - (rollout_check.gate_timeout_minutes | default(15) | string) is match('^[0-9]{1,4}$')
+      - (rollout_check.gate_timeout_minutes | default(15) | int) >= 1
+      - (rollout_check.gate_timeout_minutes | default(15) | int) <= 1440
+    fail_msg: >-
+      rollout: canary is empty or an agent name; max_unavailable is an integer 1..100 (the operator caps it at the
+      number of agents minus one); gate_seconds is an integer 10..3600; gate_timeout_minutes is an integer 1..1440
+      (docs/admin.md, Watch the rollout and roll back). Found: canary={{ rollout_check.canary | default('') }}
+      max_unavailable={{ rollout_check.max_unavailable | default(1) }} gate_seconds={{ rollout_check.gate_seconds
+      | default(120) }} gate_timeout_minutes={{ rollout_check.gate_timeout_minutes | default(15) }}
+    quiet: true

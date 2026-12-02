@@ -38,12 +38,12 @@ spec: {repo: project/b, claudeSecret: claude-shared, paused: true}
 apiVersion: agentdev.dev/v1alpha1
 kind: ProjectSecret
 metadata: {name: e2e-npm-a}
-spec: {scope: project, project: project/a, mode: broker, broker: {upstream: "https://registry.npmjs.org", npmScope: "@types"}}
+spec: {scope: repo, repo: project/a, mode: broker, broker: {upstream: "https://registry.npmjs.org", npmScope: "@types"}}
 ---
 apiVersion: agentdev.dev/v1alpha1
 kind: ProjectSecret
 metadata: {name: e2e-npm-b}
-spec: {scope: project, project: project/b, mode: broker, broker: {upstream: "https://registry.npmjs.org", npmScope: "@babel"}}
+spec: {scope: repo, repo: project/b, mode: broker, broker: {upstream: "https://registry.npmjs.org", npmScope: "@babel"}}
 EOF
 printf '%s' "$tok_a" | k -n "$vns" create secret generic agentdev-ps-e2e-npm-a --from-file=value=/dev/stdin >/dev/null
 printf '%s' "$tok_b" | k -n "$vns" create secret generic agentdev-ps-e2e-npm-b --from-file=value=/dev/stdin >/dev/null
@@ -52,7 +52,7 @@ out=$(k -n "$ns" apply -f - 2>&1 <<EOF
 apiVersion: agentdev.dev/v1alpha1
 kind: ProjectSecret
 metadata: {name: e2e-npm-bad}
-spec: {scope: project, project: project/a, mode: broker, broker: {upstream: "https://registry.npmjs.org", npmScope: "acme"}}
+spec: {scope: repo, repo: project/a, mode: broker, broker: {upstream: "https://registry.npmjs.org", npmScope: "acme"}}
 EOF
 ) && { no "npmScope without @ accepted"; k -n "$ns" delete projectsecret e2e-npm-bad >/dev/null; } || ok "CRD refuses an npmScope without @"
 

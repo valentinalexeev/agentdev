@@ -101,10 +101,12 @@ func main() {
 		CostLabels:         parseCostLabels(os.Getenv("COST_LABELS")),
 		StorageClass:       os.Getenv("AGENT_STORAGE_CLASS"), // #173; empty: cluster default
 		StateStorage:       env("AGENT_STATE_STORAGE", "10Gi"),
-		AgentEgressHosts:   os.Getenv("AGENT_EGRESS_HOSTS"),       // harness guide text (#206)
-		RegistryProxy:      os.Getenv("REGISTRY_PROXY"),           // harness guide text (#206, #203)
-		ServerChecks:       os.Getenv("OBS_MCP_PROBES") == "true", // harness guide lists server checks (#206, #205)
-		ExecNS:             execNS,
+		AgentEgressHosts:   os.Getenv("AGENT_EGRESS_HOSTS"), // harness guide text (#206)
+		RegistryProxy:      os.Getenv("REGISTRY_PROXY"),     // harness guide text (#206, #203)
+		// #625: own egress hosts never cover these while the registry cache is on
+		RegistryUpstreamHosts: os.Getenv("REGISTRY_UPSTREAM_HOSTS"),
+		ServerChecks:          os.Getenv("OBS_MCP_PROBES") == "true", // harness guide lists server checks (#206, #205)
+		ExecNS:                execNS,
 		// #251 part 3: empty or invalid gives the default (render.go)
 		AgentEphemeralRequest: os.Getenv("AGENT_EPHEMERAL_REQUEST"),
 		AgentEphemeralLimit:   os.Getenv("AGENT_EPHEMERAL_LIMIT"),
@@ -243,7 +245,8 @@ func main() {
 	if store := os.Getenv("SECRETS_STORE"); store != "" {
 		psr := &ProjectSecretReconciler{Client: mgr.GetClient(), NS: ns, Store: store,
 			Refresh:  time.Duration(envInt("SECRETS_REFRESH_SECONDS", 60)) * time.Second,
-			Property: os.Getenv("SECRETS_REMOTE_PROPERTY")}
+			Property: os.Getenv("SECRETS_REMOTE_PROPERTY"),
+			Recorder: mgr.GetEventRecorderFor("agentdev-operator")} //nolint:staticcheck // core/v1 Events, as for Agents
 		if err := psr.SetupWithManager(mgr); err != nil {
 			log.Error(err, "projectsecret controller")
 			os.Exit(1)

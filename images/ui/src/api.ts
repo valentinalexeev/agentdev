@@ -219,8 +219,8 @@ export function pctError(n: number): string {
 // Project secrets (#202): write-only. The API never returns a value; the UI only sends one.
 export interface ProjectSecret {
   name: string
-  scope: 'project' | 'agent'
-  project?: string
+  scope: 'repo' | 'agent'
+  repo?: string
   agent?: string
   forge: string
   mode: 'broker' | 'env'
@@ -232,12 +232,14 @@ export interface ProjectSecret {
   phase: 'pending' | 'ready' | 'error'
   message?: string
   syncedAt?: string
+  // set when the object still uses spec.project or scope project (deprecated, removed in 2.0.0; #643)
+  deprecated?: string
 }
 
 export interface NewSecret {
   name: string
-  scope: 'project' | 'agent'
-  project?: string
+  scope: 'repo' | 'agent'
+  repo?: string
   agent?: string
   forge?: 'gitea' | 'github'
   mode: 'broker' | 'env'

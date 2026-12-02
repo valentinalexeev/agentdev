@@ -136,12 +136,8 @@ check "a session file that is not a uuid is ignored" "! grep -q -- '--resume' '$
 : > "${CALLS}"; PROBES="${tmp}/probes"; : > "${PROBES}"
 # the stub run takes the proxy down (DOWN file); the probe after it fails once, then the proxy is back
 DOWN="${tmp}/down"; rm -f "${DOWN}"; export DOWN
-# only the loop's /healthz probes count; other calls (the cost gate asks the sidecar after a failed run) find no sidecar
-curl() {
-  [[ " $* " == *"/healthz "* ]] || return 7
-  echo probe >> "${PROBES}"; if [[ -e "${DOWN}" ]]; then rm -f "${DOWN}"; return 7; fi; return 0
-}
-cp "${tmp}/bin/claude" "${tmp}/claude.main"   # restored after this section: the #336 tests below use the main stub
+curl() { [[ " $* " == *"/healthz "* ]] || return 0; echo probe >> "${PROBES}"; if [[ -e "${DOWN}" ]]; then rm -f "${DOWN}"; return 7; fi; return 0; }
+cp "${tmp}/bin/claude" "${tmp}/claude.saved"   # restored after 4b: later sections use the original stub
 cat > "${tmp}/bin/claude" <<'EOF2'
 #!/bin/bash
 echo "$*" >> "${CALLS}"
@@ -157,7 +153,7 @@ check "proxy lost during the run: the session is resumed once and the job goes o
 JOB=issue-9 RESUMING=0 ANTHROPIC_BASE_URL=http://claude-proxy:8080 run_claude "${WORK}" "P" >/dev/null; rc=$?
 check "proxy up: a failed run is not retried" "[[ ${rc} != 0 && \$(grep -c -- '--output-format' '${CALLS}') == 1 ]]"
 unset -f curl
-mv -f "${tmp}/claude.main" "${tmp}/bin/claude"
+cp "${tmp}/claude.saved" "${tmp}/bin/claude"
 
 # ---- 5. feedback: kill after the reply, before the cursor write: no second reply, the cursor moves
 : > "${API_LOG}"; : > "${CALLS}"; rm -f "${STATE}/seen/pr-42"
