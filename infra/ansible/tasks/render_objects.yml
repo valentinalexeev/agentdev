@@ -33,6 +33,11 @@
     quiet: true
 
 # #570: a bad effort fails here, not late at the CRD apply. The model rule is tasks/model_check.yml (tasks/checks.yml).
+- name: Check the rollout settings (#176)
+  ansible.builtin.include_tasks: rollout_check.yml
+  vars:
+    rollout_check: "{{ rollout | default({}) }}"
+
 - name: Check the effort of the agents
   ansible.builtin.assert:
     that:

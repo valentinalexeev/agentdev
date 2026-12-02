@@ -241,6 +241,15 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	hold, holdPhase, holdReason := false, "", ""
 	isCanary := false
 	{
+		agents, err := r.listAgents(ctx, a.Namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		canary, err := r.canary(ctx, agents)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		isCanary = canary == a.Name
 		var cur appsv1.StatefulSet
 		switch err := r.Get(ctx, client.ObjectKeyFromObject(sts), &cur); {
 		case apierrors.IsNotFound(err): // new agent: the current version at once
@@ -248,15 +257,8 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, err
 		case templateVersionOf(&cur) != ver:
 			hasPod := cur.Spec.Replicas != nil && *cur.Spec.Replicas > 0
-			ok, phase, reason, err := r.mayMove(ctx, &a, hasPod)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
+			ok, phase, reason := r.mayMove(&a, agents, canary, hasPod)
 			hold, holdPhase, holdReason = !ok, phase, reason
-		}
-		var list v1.AgentList
-		if err := r.List(ctx, &list, client.InNamespace(a.Namespace)); err == nil {
-			isCanary = r.Rollout.withDefaults().canaryOf(list.Items) == a.Name
 		}
 	}
 	// #577: a security pause for many low or medium events keeps the pod until its running jobs have ended
