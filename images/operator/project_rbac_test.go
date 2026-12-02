@@ -17,52 +17,77 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// R139 (#54): Project.spec.guideAppend is trusted admin text in every agent's guide. No manifest or Ansible template
-// may grant write access to projects (or a wildcard on agentdev.dev); the operator only reads them.
+// R139 (#54): Project.spec.guideAppend is trusted admin text in every agent's guide. No manifest or Ansible file may
+// grant any access to projects (or a wildcard resource) except the operator's read-only rule. The scan does not depend
+// on the YAML layout: every RBAC resource entry named projects or "*" counts, inline (resources: [...]) or as a block
+// list item (- projects), and only the one allowed line may match. A new rule of any shape fails until reviewed here.
 func TestNobodyWritesProjects(t *testing.T) {
 	var files []string
-	for _, g := range []string{"../../manifests/*.tmpl", "../../infra/ansible/templates/*.j2",
-		"../../infra/ansible/roles/*/templates/*", "../../infra/ansible/roles/*/tasks/*.yml", "../../infra/ansible/*.yml"} {
+	for _, g := range []string{"../../manifests/*", "../../infra/ansible/*.yml", "../../infra/ansible/templates/*",
+		"../../infra/ansible/tasks/*", "../../infra/ansible/roles/*/*/*", "../../infra/ansible/roles/*/*/*/*"} {
 		m, err := filepath.Glob(g)
 		if err != nil {
 			t.Fatal(err)
 		}
 		files = append(files, m...)
 	}
-	if len(files) < 5 {
-		t.Fatalf("too few files found: %v", files)
+	if len(files) < 20 {
+		t.Fatalf("too few files found: %d", len(files))
 	}
-	write := regexp.MustCompile(`\b(create|update|patch|delete|deletecollection|\*)\b`)
+	const allowed = "- {apiGroups: [agentdev.dev], resources: [projects], verbs: [get, list, watch]}"
+	inline := regexp.MustCompile(`resources:\s*\[[^\]]*(\bprojects\b|["']?\*["']?)`)
+	block := regexp.MustCompile(`^\s*-\s*["']?(projects|\*)["']?\s*(#.*)?$`)
+	seen := 0
 	for _, f := range files {
+		if st, err := os.Stat(f); err != nil || st.IsDir() {
+			continue
+		}
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i, line := range strings.Split(string(b), "\n") {
-			if !strings.Contains(line, "verbs") {
+			if !inline.MatchString(line) && !block.MatchString(line) {
 				continue
 			}
-			res := regexp.MustCompile(`resources:\s*\[([^\]]*)\]`).FindStringSubmatch(line)
-			if res == nil {
+			if strings.TrimSpace(line) == allowed && strings.HasSuffix(f, "manifests/operator.yaml.tmpl") {
+				seen++
 				continue
 			}
-			for _, r := range strings.Split(res[1], ",") {
-				r = strings.Trim(strings.TrimSpace(r), `"'`)
-				if r == "projects" || (r == "*" && strings.Contains(line, "agentdev.dev")) {
-					verbs := line[strings.Index(line, "verbs"):]
-					if write.MatchString(verbs) {
-						t.Errorf("%s:%d grants write on %s: %s", f, i+1, r, strings.TrimSpace(line))
+			t.Errorf("%s:%d: RBAC entry on projects or *: %s", f, i+1, strings.TrimSpace(line))
+		}
+	}
+	if seen != 1 {
+		t.Errorf("operator read-only projects rule found %d times, want 1", seen)
+	}
+	// the generated operator role: projects only in a get/list/watch rule
+	b, err := os.ReadFile("config/rbac/role.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var role struct {
+		Rules []struct {
+			Resources []string `json:"resources"`
+			Verbs     []string `json:"verbs"`
+		} `json:"rules"`
+	}
+	if err := yaml.Unmarshal(b, &role); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range role.Rules {
+		for _, res := range r.Resources {
+			if res == "projects" || res == "*" {
+				found = found || res == "projects"
+				for _, v := range r.Verbs {
+					if v != "get" && v != "list" && v != "watch" {
+						t.Errorf("generated role grants %s on %s", v, res)
 					}
 				}
 			}
 		}
 	}
-	// the generated operator role: read only
-	b, err := os.ReadFile("config/rbac/role.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), "- projects\n") {
+	if !found {
 		t.Fatal("operator role does not list projects")
 	}
 }
