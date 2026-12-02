@@ -4012,7 +4012,13 @@ and the health check.
    agents back, canary first.
 
 Settings (Ansible `rollout:`, `config.env` on `kind`): `canary` (`ROLLOUT_CANARY`), `max_unavailable`,
-`gate_seconds`, `gate_timeout_minutes`, `wait`, `wait_minutes`.
+`gate_seconds`, `gate_timeout_minutes`, `wait`, `wait_minutes`. The playbook stops on a value that is not correct.
+
+- `canary`: an agent name, or empty. If it is empty, the operator uses the first agent by name that is not paused.
+- `max_unavailable`: the operator moves at most all agents but one at the same time, also when the value is more.
+
+NOTE: If the canary is paused or blocked, the rollout waits. The canary shows `Updating` and the reason. To continue,
+resume the canary or remove its `agentdev/blocked` annotation. Or set a different `canary`.
 
 ### Drain an agent by hand
 

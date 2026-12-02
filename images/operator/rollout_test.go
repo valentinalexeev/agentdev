@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -259,6 +260,18 @@ func TestTemplateVersionFollowsSettings(t *testing.T) {
 	if (RolloutConfig{Canary: "x"}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", nil)}) != "a" {
 		t.Fatal("unknown canary: the first agent by name")
 	}
+	paused := func(a *v1.Agent) { a.Spec.Paused = true }
+	if (RolloutConfig{}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", paused)}) != "b" {
+		t.Fatal("default canary: the first agent that is not paused")
+	}
+	if (RolloutConfig{Canary: "a"}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", paused)}) != "a" {
+		t.Fatal("a configured canary is kept when paused")
+	}
+	for _, tc := range []struct{ max, agents, want int }{{1, 3, 1}, {5, 3, 2}, {2, 3, 2}, {5, 1, 1}, {5, 2, 1}} {
+		if got := (RolloutConfig{MaxUnavailable: tc.max}).slots(tc.agents); got != tc.want {
+			t.Fatalf("slots(max %d, %d agents) = %d, want %d", tc.max, tc.agents, got, tc.want)
+		}
+	}
 	_ = appsv1.OnDeleteStatefulSetStrategyType
 }
 
@@ -286,5 +299,49 @@ func TestHeldAgentStillPauses(t *testing.T) {
 	}
 	if s.Annotations["agentdev/paused"] != "true" || imageOf(t, c, "ann") != "worker:dev" {
 		t.Fatalf("held and paused: annotations %v image %s", s.Annotations, imageOf(t, c, "ann"))
+	}
+}
+
+// review of #262: a paused canary cannot run the health gate, so it holds the rollout; no other agent moves unchecked.
+func TestPausedCanaryHoldsRollout(t *testing.T) {
+	r, c, now := rolloutSetup(t)
+	r.Rollout.Canary = "bob"
+	ctx := context.Background()
+	setPaused := func(v bool) {
+		var a v1.Agent
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "bob"}, &a); err != nil {
+			t.Fatal(err)
+		}
+		a.Spec.Paused = v
+		if err := c.Update(ctx, &a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPaused(true)
+	reconcile(t, r, "bob")
+	_ = c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-bob-0", Namespace: ns}}) // the kubelet stops it
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if p := rolloutOf(t, c, "bob"); p.Phase != RolloutUpdating || !strings.Contains(p.Reason, "paused") {
+		t.Fatalf("paused canary: %+v, want Updating (paused)", p)
+	}
+	if s := getSTS(t, c, "bob"); *s.Spec.Replicas != 0 {
+		t.Fatal("a paused canary must not start for the gate")
+	}
+	for _, n := range []string{"ann", "cid"} {
+		if p := rolloutOf(t, c, n); p.Phase != RolloutWaiting || imageOf(t, c, n) != "worker:dev" {
+			t.Fatalf("%s moved while the canary is paused: %+v", n, p)
+		}
+	}
+	setPaused(false)
+	reconcile(t, r, "bob")
+	if s := getSTS(t, c, "bob"); *s.Spec.Replicas != 1 {
+		t.Fatal("a resumed canary starts for the gate")
+	}
+	fakeNewPod(t, c, "bob", *now, 0)
+	*now = now.Add(3 * time.Minute)
+	reconcileAll(t, r)
+	if p := rolloutOf(t, c, "bob"); p.Phase != RolloutCurrent {
+		t.Fatalf("resumed canary: %+v", p)
 	}
 }
