@@ -312,7 +312,7 @@ type RolloutStatus struct {
 	// +optional
 	Canary bool `json:"canary,omitempty"`
 	// StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate; it stops it
-	// again when the gate has passed.
+	// again when the gate fails (a passed canary stops through its idle timer).
 	// +optional
 	StartedForGate bool `json:"startedForGate,omitempty"`
 }

@@ -446,7 +446,7 @@ spec:
                   startedForGate:
                     description: |-
                       StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate; it stops it
-                      again when the gate has passed.
+                      again when the gate fails (a passed canary stops through its idle timer).
                     type: boolean
                   version:
                     description: 'Version: short hash of the operator settings the

@@ -4,7 +4,7 @@ package main
 // URLs, limits: everything in Defaults). When the version changes (an upgrade), agents move to it a few at a time:
 //
 //  1. the canary first (ROLLOUT_CANARY; empty or not eligible: the first eligible agent by name). Eligible: not paused
-//     and not blocked. A stopped (scaled-to-zero) canary is started for the gate and stopped again when it passed.
+//     and not blocked. A stopped (scaled-to-zero) canary is started for the gate; a failed gate stops it again.
 //     No eligible agent: the rollout holds (Waiting, reason NoCanary) until one is. The canary is sticky: once it is
 //     Updating it stays the canary (status.rollout.canary) until its gate passes or fails; paused or blocked mid-gate,
 //     the rollout holds (Waiting, reason CanaryPaused) instead of moving a second agent;
@@ -105,7 +105,7 @@ func (c RolloutConfig) effectiveMaxUnavailable(agents int) int {
 const reasonCanaryPaused = "CanaryPaused"
 
 // canaryEligible: the agent can carry the health gate: not paused and not blocked. A stopped (scaled-to-zero) agent is
-// eligible: the operator starts it for the gate and stops it again after (#262 review F1).
+// eligible: the operator starts it for the gate (#262 review F1).
 func canaryEligible(a *v1.Agent, sts *appsv1.StatefulSet) bool {
 	return !a.Spec.Paused && sts != nil && sts.Annotations["agentdev/blocked"] != "true" && sts.Annotations["agentdev/paused"] != "true"
 }

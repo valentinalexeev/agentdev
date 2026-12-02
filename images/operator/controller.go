@@ -266,7 +266,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, client.ObjectKeyFromObject(sts), sts); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("statefulset: %w", err)
 	}
-	// a stopped canary started for the gate (#262 review F1): remembered in status until the gate passed, then stopped
+	// a stopped canary started for the gate (#262 review F1): remembered in status until the gate decides; a failed gate stops it (F3)
 	prev := a.Status.Rollout
 	startedForGate := prev != nil && prev.Version == ver && prev.Phase == RolloutUpdating && prev.StartedForGate
 	holdPaused, pauseAfter, err := r.pauseDrain(ctx, &a, sts)
@@ -343,18 +343,20 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if isCanary && canaryHeld && phase == RolloutUpdating {
 			rs.Reason = reasonCanaryPaused + ": paused or blocked during the health gate; the rollout holds until it is resumed"
 		}
+		// a passed canary keeps running: the worker's idle timer stops it when no job runs, so a job the router gave
+		// it during the gate is not killed (#262 review F4). A failed new pod crash-loops or never gets ready, so the
+		// idle timer never runs: the operator stops a canary it started itself (#262 review F3).
 		switch {
 		case phase == RolloutUpdating && isCanary:
 			rs.StartedForGate = startedForGate
-		case phase == RolloutCurrent && reason == reasonGatePassed && startedForGate && !a.Spec.Paused:
-			// the gate passed: back to the normal scale of a scale-to-zero agent (stopped); the router starts it on work
-			if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 1 && a.Spec.ScalesToZero() {
+		case phase == RolloutFailed && startedForGate && !a.Spec.Paused && a.Spec.ScalesToZero():
+			if sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 {
 				patch := client.MergeFrom(sts.DeepCopy())
 				sts.Spec.Replicas = ptr.To[int32](0)
 				if err := r.Patch(ctx, sts, patch); err != nil {
-					return ctrl.Result{}, fmt.Errorf("stop the canary after the gate: %w", err)
+					return ctrl.Result{}, fmt.Errorf("stop the failed canary: %w", err)
 				}
-				l.Info("canary stopped again after the health gate", "agent", a.Name, "version", ver)
+				l.Info("canary stopped: it was started for the health gate, which failed", "agent", a.Name, "version", ver)
 			}
 		}
 		if phase == RolloutFailed && (a.Status.Rollout == nil || a.Status.Rollout.Phase != RolloutFailed) {
