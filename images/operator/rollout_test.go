@@ -260,7 +260,7 @@ func TestTemplateVersionFollowsSettings(t *testing.T) {
 	running := func(*v1.Agent) *appsv1.StatefulSet {
 		return &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}}
 	}
-	if (RolloutConfig{Canary: "x"}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", nil)}, running) != "a" {
+	if got, _ := (RolloutConfig{Canary: "x"}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", nil)}, "v", running); got != "a" {
 		t.Fatal("unknown canary: the first agent by name")
 	}
 	_ = appsv1.OnDeleteStatefulSetStrategyType
@@ -293,31 +293,32 @@ func TestHeldAgentStillPauses(t *testing.T) {
 	}
 }
 
-// #262 review: a paused, blocked or podless agent is never the canary; the first eligible agent by name is.
+// #262 review: a paused or blocked agent is never the canary; a stopped (scaled-to-zero) agent is eligible.
 func TestCanarySkipsIneligibleAgents(t *testing.T) {
 	sts := map[string]*appsv1.StatefulSet{
 		"ann": {ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"agentdev/blocked": "true"}}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}},
 		"bob": {Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}},
 		"cid": {Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](0)}},
 		"dan": {Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}},
-		"eve": {Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}},
+		"eve": {ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"agentdev/paused": "true"}}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](0)}},
 	}
 	of := func(a *v1.Agent) *appsv1.StatefulSet { return sts[a.Name] }
 	paused := func(a *v1.Agent) { a.Spec.Paused = true }
 	agents := []v1.Agent{*agent("eve", nil), *agent("dan", nil), *agent("cid", nil), *agent("bob", paused), *agent("ann", nil)}
-	if got := (RolloutConfig{}).canaryOf(agents, of); got != "dan" {
-		t.Fatalf("canary %q, want dan (ann blocked, bob paused, cid without a pod)", got)
+	pick := func(cfg RolloutConfig, list []v1.Agent) string { n, _ := cfg.canaryOf(list, "v", of); return n }
+	if got := pick(RolloutConfig{}, agents); got != "cid" {
+		t.Fatalf("canary %q, want cid (ann blocked, bob paused; cid stopped but eligible)", got)
 	}
-	for _, c := range []string{"ann", "bob", "cid"} {
-		if got := (RolloutConfig{Canary: c}).canaryOf(agents, of); got != "dan" {
-			t.Fatalf("configured canary %s is not eligible: got %q, want dan", c, got)
+	for _, c := range []string{"ann", "bob", "eve"} {
+		if got := pick(RolloutConfig{Canary: c}, agents); got != "cid" {
+			t.Fatalf("configured canary %s is paused or blocked: got %q, want cid", c, got)
 		}
 	}
-	if got := (RolloutConfig{Canary: "eve"}).canaryOf(agents, of); got != "eve" {
+	if got := pick(RolloutConfig{Canary: "dan"}, agents); got != "dan" {
 		t.Fatalf("eligible configured canary: got %q", got)
 	}
-	if got := (RolloutConfig{}).canaryOf(agents[2:], of); got != "" {
-		t.Fatalf("no eligible agent: got %q, want none", got)
+	if got := pick(RolloutConfig{}, []v1.Agent{agents[0], agents[3], agents[4]}); got != "" {
+		t.Fatalf("every agent paused or blocked: got %q, want none", got)
 	}
 }
 
@@ -353,32 +354,122 @@ func TestPausedCanaryIsReplaced(t *testing.T) {
 	}
 }
 
-// #262 review: no eligible canary (every agent stopped or paused): the rollout holds with NoCanary, nobody moves.
-func TestNoCanaryHoldsRollout(t *testing.T) {
-	r, c, _ := rolloutSetup(t)
-	for _, n := range []string{"ann", "bob", "cid"} {
-		s := getSTS(t, c, n)
-		s.Spec.Replicas = ptr.To[int32](0)
-		if err := c.Update(context.Background(), s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// scale-to-zero agents: the router owns replicas, so a reconcile keeps them stopped
+// #262 review F1: an idle scale-to-zero fleet (every agent stopped, the default) still upgrades: the canary is started
+// for the gate, passes it, is stopped again, and the stopped agents then move without being started.
+func TestIdleFleetCompletesRollout(t *testing.T) {
+	r, c, now := rolloutSetup(t)
 	for _, n := range []string{"ann", "bob", "cid"} {
 		var a v1.Agent
 		_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: n}, &a)
-		a.Spec.ScaleToZero = nil
-		_ = c.Update(context.Background(), &a)
+		a.Spec.ScaleToZero = nil // the default: the router owns replicas
+		if err := c.Update(context.Background(), &a); err != nil {
+			t.Fatal(err)
+		}
+		s := getSTS(t, c, n)
+		s.Spec.Replicas = ptr.To[int32](0) // idle: the router stopped it
+		if err := c.Update(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-" + n + "-0", Namespace: ns}})
+	}
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if imageOf(t, c, "ann") != "worker:B" || *getSTS(t, c, "ann").Spec.Replicas != 1 {
+		t.Fatalf("canary ann: image %s replicas %d, want started on worker:B", imageOf(t, c, "ann"), *getSTS(t, c, "ann").Spec.Replicas)
+	}
+	if st := rolloutOf(t, c, "ann"); st.Phase != RolloutUpdating || !st.Canary || !st.StartedForGate {
+		t.Fatalf("canary ann: %+v, want Updating canary startedForGate", st)
+	}
+	for _, n := range []string{"bob", "cid"} {
+		if imageOf(t, c, n) != "worker:dev" || rolloutOf(t, c, n).Phase != RolloutWaiting {
+			t.Fatalf("%s moved before the gate: %s %+v", n, imageOf(t, c, n), rolloutOf(t, c, n))
+		}
+	}
+	fakeNewPod(t, c, "ann", *now, 0)
+	*now = now.Add(3 * time.Minute)
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if st := rolloutOf(t, c, "ann"); st.Reason != reasonGatePassed {
+		t.Fatalf("canary ann: %+v, want gate passed", st)
+	}
+	if n := *getSTS(t, c, "ann").Spec.Replicas; n != 0 {
+		t.Fatalf("canary ann: replicas %d after the gate, want 0 (back to its normal scale)", n)
+	}
+	for _, n := range []string{"bob", "cid"} {
+		if imageOf(t, c, n) != "worker:B" || *getSTS(t, c, n).Spec.Replicas != 0 {
+			t.Fatalf("%s: image %s replicas %d, want worker:B and still stopped", n, imageOf(t, c, n), *getSTS(t, c, n).Spec.Replicas)
+		}
+	}
+}
+
+// NoCanary now means every agent is paused or blocked: nobody moves.
+func TestNoCanaryHoldsRollout(t *testing.T) {
+	r, c, _ := rolloutSetup(t)
+	for _, n := range []string{"ann", "bob", "cid"} {
+		var a v1.Agent
+		_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: n}, &a)
+		a.Spec.Paused = true
+		if err := c.Update(context.Background(), &a); err != nil {
+			t.Fatal(err)
+		}
 	}
 	reconcileAll(t, r)
 	reconcileAll(t, r)
 	for _, n := range []string{"ann", "bob", "cid"} {
-		if imageOf(t, c, n) != "worker:dev" {
-			t.Fatalf("%s moved without a canary", n)
+		if imageOf(t, c, n) != "worker:dev" || *getSTS(t, c, n).Spec.Replicas != 0 {
+			t.Fatalf("%s moved or started without a canary", n)
 		}
 		if p := rolloutOf(t, c, n); p.Phase != RolloutWaiting || !strings.HasPrefix(p.Reason, reasonNoCanary) {
 			t.Fatalf("%s: %+v, want Waiting NoCanary", n, p)
 		}
+	}
+}
+
+// #262 review F2: the canary is sticky. Paused mid-gate, it stays the canary and the rollout holds (CanaryPaused);
+// no second agent takes the unproven template. A fresh reconciler (operator restart) keeps the same canary.
+func TestCanaryStickyWhenPausedMidGate(t *testing.T) {
+	r, c, now := rolloutSetup(t)
+	reconcileAll(t, r)
+	if st := rolloutOf(t, c, "ann"); st.Phase != RolloutUpdating || !st.Canary {
+		t.Fatalf("ann: %+v, want Updating canary", st)
+	}
+	var a v1.Agent
+	_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "ann"}, &a)
+	a.Spec.Paused = true
+	if err := c.Update(context.Background(), &a); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-ann-0", Namespace: ns}})
+	r2 := &AgentReconciler{Client: r.Client, Direct: r.Direct, D: r.D, Rollout: r.Rollout, Now: r.Now, Drains: &DrainSignals{}} // restart
+	for _, rr := range []*AgentReconciler{r, r2} {
+		reconcileAll(t, rr)
+		reconcileAll(t, rr)
+		for _, n := range []string{"bob", "cid"} {
+			if imageOf(t, c, n) != "worker:dev" {
+				t.Fatalf("%s moved while the canary ann is paused mid-gate", n)
+			}
+			if p := rolloutOf(t, c, n); p.Phase != RolloutWaiting || !strings.HasPrefix(p.Reason, reasonCanaryPaused) {
+				t.Fatalf("%s: %+v, want Waiting CanaryPaused", n, p)
+			}
+		}
+		if st := rolloutOf(t, c, "ann"); st.Phase != RolloutUpdating || !st.Canary || !strings.HasPrefix(st.Reason, reasonCanaryPaused) {
+			t.Fatalf("ann: %+v, want Updating canary CanaryPaused", st)
+		}
+		if *getSTS(t, c, "ann").Spec.Replicas != 0 {
+			t.Fatal("a paused canary must stay stopped")
+		}
+	}
+	// resumed: ann continues its gate, then the fleet moves
+	_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "ann"}, &a)
+	a.Spec.Paused = false
+	_ = c.Update(context.Background(), &a)
+	reconcileAll(t, r2)
+	fakeNewPod(t, c, "ann", *now, 0)
+	*now = now.Add(3 * time.Minute)
+	reconcileAll(t, r2)
+	reconcileAll(t, r2)
+	if rolloutOf(t, c, "ann").Reason != reasonGatePassed || imageOf(t, c, "bob") != "worker:B" {
+		t.Fatalf("after resume: ann %+v bob %s", rolloutOf(t, c, "ann"), imageOf(t, c, "bob"))
 	}
 }
 
@@ -405,23 +496,26 @@ func TestMayMoveUsesCappedSlots(t *testing.T) {
 	}
 	// 3 agents, max_unavailable 10: cap 2. Canary ann passed; bob updating: cid may move (busy 1 < 2)
 	agents := []v1.Agent{with("ann", RolloutCurrent, reasonGatePassed), with("bob", RolloutUpdating, ""), with("cid", RolloutWaiting, "")}
-	if ok, phase, _ := r.mayMove(&agents[2], agents, "ann", true); !ok {
+	if ok, phase, _ := r.mayMove(&agents[2], agents, "ann", false, true); !ok {
 		t.Fatalf("cap 2, busy 1: want move, got %s", phase)
 	}
 	agents[0].Status.Rollout.Phase = RolloutUpdating
 	agents = append(agents, with("dan", RolloutCurrent, reasonGatePassed)) // 4 agents: cap 3, busy 2: cid moves
-	if ok, _, _ := r.mayMove(&agents[2], agents, "dan", true); !ok {
+	if ok, _, _ := r.mayMove(&agents[2], agents, "dan", false, true); !ok {
 		t.Fatal("4 agents, cap 3, busy 2: want move")
 	}
 	// 4 agents, max_unavailable 2: busy 2 fills the slots
 	r.Rollout.MaxUnavailable = 2
-	if ok, phase, _ := r.mayMove(&agents[2], agents, "dan", true); ok || phase != RolloutWaiting {
+	if ok, phase, _ := r.mayMove(&agents[2], agents, "dan", false, true); ok || phase != RolloutWaiting {
 		t.Fatalf("max 2, busy 2: want Waiting, got %v %s", ok, phase)
 	}
 	// a Current without a passed gate (no pod) does not open the fleet
 	r.Rollout.MaxUnavailable = 1
 	nopod := []v1.Agent{with("ann", RolloutCurrent, "no pod: the next start uses the new template"), with("bob", RolloutWaiting, "")}
-	if ok, phase, _ := r.mayMove(&nopod[1], nopod, "", true); ok || phase != RolloutWaiting {
+	if ok, phase, _ := r.mayMove(&nopod[1], nopod, "", false, true); ok || phase != RolloutWaiting {
 		t.Fatalf("podless Current, no canary: want Waiting NoCanary, got %v %s", ok, phase)
+	}
+	if ok, _, reason := r.mayMove(&nopod[1], nopod, "ann", true, true); ok || !strings.HasPrefix(reason, reasonCanaryPaused) {
+		t.Fatalf("held canary: want CanaryPaused, got %v %s", ok, reason)
 	}
 }

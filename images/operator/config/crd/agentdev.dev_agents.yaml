@@ -432,12 +432,22 @@ spec:
                 description: Rollout of a new platform version to this agent (#176).
                   Written by the operator only.
                 properties:
+                  canary:
+                    description: |-
+                      Canary: this agent is the canary of Version. Sticky while it is Updating, so an operator restart or a pause
+                      does not move the canary to another agent mid-gate.
+                    type: boolean
                   phase:
                     description: Current | Waiting | Updating | Failed | Halted
                     type: string
                   reason:
                     description: Why, for Waiting, Failed and Halted.
                     type: string
+                  startedForGate:
+                    description: |-
+                      StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate; it stops it
+                      again when the gate has passed.
+                    type: boolean
                   version:
                     description: 'Version: short hash of the operator settings the
                       agent''s template is rendered from.'
