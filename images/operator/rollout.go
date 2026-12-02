@@ -4,7 +4,8 @@ package main
 // URLs, limits: everything in Defaults). When the version changes (an upgrade), agents move to it a few at a time:
 //
 //  1. the canary first (ROLLOUT_CANARY; empty or not eligible: the first eligible agent by name). Eligible: not paused
-//     and not blocked. A stopped (scaled-to-zero) canary is started for the gate and stopped again when it passed.
+//     and not blocked. A stopped (scaled-to-zero) canary is started for the gate; after a passed gate it goes back to the idle path
+//     (the router stops it when it has no job), after a failed gate the operator stops it again (#262 review F3, F4).
 //     No eligible agent: the rollout holds (Waiting, reason NoCanary) until one is. The canary is sticky: once it is
 //     Updating it stays the canary (status.rollout.canary) until its gate passes or fails; paused or blocked mid-gate,
 //     the rollout holds (Waiting, reason CanaryPaused) instead of moving a second agent;
@@ -15,7 +16,8 @@ package main
 //  3. then the other agents, at most ROLLOUT_MAX_UNAVAILABLE at a time (default 1, capped at agents-1), each drained first (#174).
 //     Agents without a pod (scaled to zero, paused) move at once after the canary passed;
 //  4. a failed gate (a restart, or not healthy within ROLLOUT_GATE_TIMEOUT_MINUTES, default 15) stops the rollout:
-//     the agent is Failed, every agent not yet moved keeps its old template (Halted). Rollback is the previous
+//     the agent is Failed and goes back to its previous template (annotation agentdev/previous-template; a running
+//     job is drained first, #174), every agent not yet moved keeps its old template (Halted). Rollback is the previous
 //     settings (revert the deployment PR): that is a new version and the same rollout runs back.
 //
 // Per agent the state is status.rollout {version, phase, reason}; scripts/rollout-wait.sh and the playbook read it.
@@ -34,7 +36,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	v1 "github.com/valentinalexeev/agentdev/images/operator/api/v1alpha1"
 )
@@ -302,4 +306,90 @@ func envDuration(k string, unit time.Duration, def time.Duration) time.Duration 
 		return time.Duration(n) * unit
 	}
 	return def
+}
+
+// previousTemplateAnnotation on an agent StatefulSet: the pod template (JSON) it had before the rollout moved it to
+// the current version. A failed gate puts it back (#262 review F3); a passed gate removes it.
+const previousTemplateAnnotation = "agentdev/previous-template"
+
+// rollBack handles an agent whose gate failed on the current version (#262 review F3). It puts the StatefulSet back on
+// the template it had before the move (the OnDelete drain, #174, then replaces the new pod) and, when the operator
+// started the canary for the gate (startedForGate), returns it to 0 replicas. It never kills a running job (#262
+// review F4): a ready pod is drained first, like any replacement, and stopped when its jobs ended or after
+// DRAIN_MAX_MINUTES. A pod that is not ready (crash loop, Pending) runs no job and stops at once. stopped: the
+// canary is back at its normal scale (or was never started for the gate), so the mark can be cleared.
+func (r *AgentReconciler) rollBack(ctx context.Context, a *v1.Agent, sts *appsv1.StatefulSet, startedForGate bool) (restored, stopped bool, err error) {
+	l := log.FromContext(ctx).WithValues("agent", a.Name)
+	patch := client.MergeFrom(sts.DeepCopy())
+	changed := false
+	if prev, ok := sts.Annotations[previousTemplateAnnotation]; ok {
+		var tpl corev1.PodTemplateSpec
+		if err := json.Unmarshal([]byte(prev), &tpl); err == nil {
+			sts.Spec.Template = tpl
+			restored = true
+			l.Info("health gate failed: the agent goes back to its previous template")
+		}
+		delete(sts.Annotations, previousTemplateAnnotation)
+		changed = true
+	}
+	stopped = true
+	if startedForGate && sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 && a.Spec.ScalesToZero() && !a.Spec.Paused {
+		stop, err := r.canaryIdle(ctx, a, sts)
+		if err != nil {
+			return restored, false, err
+		}
+		if stop {
+			sts.Spec.Replicas = ptr.To[int32](0)
+			changed = true
+			l.Info("health gate failed: the canary started for it is stopped again")
+		} else {
+			stopped = false
+		}
+	}
+	if changed {
+		if err := r.Patch(ctx, sts, patch); err != nil {
+			return false, false, err
+		}
+	}
+	return restored, stopped, nil
+}
+
+// canaryIdle: the canary's pod runs no job, so it can stop. No pod, or a pod that is not running and ready (crash loop,
+// Pending), runs none. A ready pod is drained (#174, the same mark as a replacement): it stops once its sidecar
+// reported its jobs ended, or after DRAIN_MAX_MINUTES (work in progress stays on the state volume).
+func (r *AgentReconciler) canaryIdle(ctx context.Context, a *v1.Agent, sts *appsv1.StatefulSet) (bool, error) {
+	var pod corev1.Pod
+	err := r.Get(ctx, types.NamespacedName{Namespace: a.Namespace, Name: sts.Name + "-0"}, &pod)
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || !podReady(&pod) || r.Drains.Drained(pod.UID) {
+		return true, nil
+	}
+	since, marked := drainSince(&pod)
+	if !marked {
+		patch := client.MergeFrom(pod.DeepCopy())
+		if pod.Annotations == nil {
+			pod.Annotations = map[string]string{}
+		}
+		pod.Annotations[drainAnnotation] = strconv.FormatInt(r.now().Unix(), 10)
+		if err := r.Patch(ctx, &pod, patch); err != nil {
+			return false, fmt.Errorf("mark pod for drain: %w", err)
+		}
+		return false, nil
+	}
+	return r.now().Sub(since) >= r.D.drainMax(), nil
+}
+
+// forgetPreviousTemplate: the gate passed, the previous template is not needed any more.
+func (r *AgentReconciler) forgetPreviousTemplate(ctx context.Context, sts *appsv1.StatefulSet) error {
+	if _, ok := sts.Annotations[previousTemplateAnnotation]; !ok {
+		return nil
+	}
+	patch := client.MergeFrom(sts.DeepCopy())
+	delete(sts.Annotations, previousTemplateAnnotation)
+	return r.Patch(ctx, sts, patch)
 }

@@ -445,8 +445,9 @@ spec:
                     type: string
                   startedForGate:
                     description: |-
-                      StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate; it stops it
-                      again when the gate has passed.
+                      StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate. Kept until the
+                      canary is back at its normal scale: a passed gate hands it to the idle path; a failed gate stops it again
+                      (drained first when it runs a job).
                     type: boolean
                   version:
                     description: 'Version: short hash of the operator settings the
