@@ -1,5 +1,5 @@
-# Egress allow-list for agent pods (#65, security model phase 2, fixes R10). Rendered by 06-agents.sh (envsubst) and
-# infra/ansible/deploy.yml (same template).
+# Egress allow-list for agent pods (#65, security model phase 2, fixes R10). Rendered by infra/ansible/kind.yml
+# (tag agents) and infra/ansible/deploy.yml (same template).
 #
 # - agent-egress: agent pods and chat sessions (#118) may open connections only to DNS, the egress proxy, the webhook router, the in-cluster
 #   forge, botboard and ContextForge. Everything else (the internet, the metadata server, other platform services) is
@@ -11,6 +11,15 @@
 # - Forge hosts (FORGE_EGRESS_HOSTS, GitHub by default) are for the forge sidecar only: Squid allows them only with the
 #   proxy credential of Secret egress-forge-proxy, which the operator puts in the forge container's proxy URL and never
 #   in the agent container. An agent request to them is refused (and reported), even if EGRESS_HOSTS also lists them.
+# - Setup hosts (SETUP_EGRESS_HOSTS, the download hosts of the toolchains, #499) are for the init container
+#   toolchain only, the same way: Squid allows them only with the credential of Secret egress-setup-proxy, which the
+#   operator copies into agent-<name>-setup-proxy and puts only in the init container's proxy URL. The presets' hosts
+#   are the same for every agent, so one ACL serves all. The administrator adds the hosts of custom toolchains (#598)
+#   to the same list. A setup host is refused for the agent container even if EGRESS_HOSTS lists it.
+# - Agent hosts (#599): an Agent's spec.egressHosts are for that agent's container only. The operator writes one
+#   credential and host list per such agent to Secret egress-agent-proxy (acl.conf, images/operator/agent_egress.go)
+#   and puts the credential of agent-<name>-egress-proxy in that agent container's proxy URL. The proxy reloads within
+#   15 seconds when acl.conf changes. The rules come after the forge and setup denies, so they never open those hosts.
 # - The Claude API is not on the agents' list when the credential proxy (#66) is on: agents call claude-proxy directly
 #   (in-cluster name, NO_PROXY; allowed below) and only claude-proxy reaches api.anthropic.com (docs/security.md R64).
 # - On GKE the playbook also adds an FQDNNetworkPolicy for the proxy itself, so even a misconfigured proxy cannot
@@ -22,7 +31,8 @@ metadata: {name: egress-proxy, namespace: ${AGENTS_NS}}
 data:
   squid.conf: |
     http_port 3128
-    pid_filename none
+    # Squid -k reconfigure (agent hosts, #599) needs the pid file
+    pid_filename /tmp/squid.pid
     pinger_enable off
     cache deny all
     cache_mem 8 MB
@@ -36,6 +46,9 @@ data:
     # forge hosts: forge sidecar only (Proxy-Authorization from Secret egress-forge-proxy, a regex in the mounted file)
     acl forge_hosts dstdomain -n ${FORGE_EGRESS_HOSTS}
     acl forge_client req_header Proxy-Authorization "/etc/squid/forge/auth"
+    # setup hosts: toolchain init container only (#499, Secret egress-setup-proxy)
+    acl setup_hosts dstdomain -n ${SETUP_EGRESS_HOSTS}
+    acl setup_client req_header Proxy-Authorization "/etc/squid/setup/auth"
     # never a cluster, node, metadata, loopback, multicast or reserved address, even if a public name resolves to one
     # (IPv4-mapped and NAT64 IPv6 forms too)
     acl private_dst dst 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 240.0.0.0/4
@@ -45,8 +58,13 @@ data:
     http_access deny !Safe_ports
     http_access deny CONNECT !SSL_ports
     http_access deny private_dst
+    # the setup client first (#598): a custom toolchain can download from a forge host such as github.com
+    http_access allow setup_hosts setup_client
     http_access allow forge_hosts forge_client
     http_access deny forge_hosts
+    http_access deny setup_hosts
+    # agent hosts: each agent's own spec.egressHosts with its own credential (#599, Secret egress-agent-proxy)
+    include /tmp/agent-acl.conf
     http_access allow allowed
     http_access deny all
     # one line per refused request: method and destination host:port only, never the path, query or userinfo (they
@@ -57,7 +75,8 @@ data:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: egress-proxy, namespace: ${AGENTS_NS}, labels: {app: egress-proxy}}
+# Stakater Reloader (#381): a change of these Secrets restarts the pods; no effect where Reloader is not installed
+metadata: {name: egress-proxy, namespace: ${AGENTS_NS}, labels: {app: egress-proxy}, annotations: {secret.reloader.stakater.com/reload: "egress-forge-proxy,egress-setup-proxy"}}
 spec:
   replicas: 1   # a restart (each allow-list change) breaks agent egress for a few seconds; new pod first:
   strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
@@ -66,7 +85,7 @@ spec:
     metadata:
       labels: {app: egress-proxy}
       # a changed list or forge proxy credential restarts the proxy (Squid reads the auth file only at start)
-      annotations: {agentdev/egress-hosts: "${EGRESS_HOSTS} | ${FORGE_EGRESS_HOSTS}", agentdev/forge-auth: "${FORGE_PROXY_AUTH_SHA}"}
+      annotations: {agentdev/egress-hosts: "${EGRESS_HOSTS} | ${FORGE_EGRESS_HOSTS} | ${SETUP_EGRESS_HOSTS}", agentdev/forge-auth: "${FORGE_PROXY_AUTH_SHA}", agentdev/setup-auth: "${SETUP_PROXY_AUTH_SHA}"}
     spec:
       automountServiceAccountToken: false
       securityContext: {runAsUser: 13, runAsGroup: 13, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
@@ -74,8 +93,21 @@ spec:
       - name: squid
         image: ${EGRESS_PROXY_IMAGE}
         imagePullPolicy: IfNotPresent
-        # logs to files (Squid cannot write to a pipe as a non-root user), followed to stdout for the collector
-        command: [sh, -c, 'tail -qF /var/log/squid/access.log /var/log/squid/cache.log 2>/dev/null & exec squid -f /etc/squid/squid.conf -NYC']
+        # logs to files (Squid cannot write to a pipe as a non-root user), followed to stdout for the collector.
+        # acl.conf (agent hosts, #599) comes from the operator's Secret (empty until the first agent with
+        # spec.egressHosts). A changed file is copied and Squid reconfigured, without a restart.
+        command:
+        - sh
+        - -c
+        - |
+          cp /etc/squid/agents/acl.conf /tmp/agent-acl.conf 2>/dev/null || : > /tmp/agent-acl.conf
+          tail -qF /var/log/squid/access.log /var/log/squid/cache.log 2>/dev/null &
+          (while sleep 15; do
+            if [ -f /etc/squid/agents/acl.conf ] && ! cmp -s /etc/squid/agents/acl.conf /tmp/agent-acl.conf; then
+              cp /etc/squid/agents/acl.conf /tmp/agent-acl.conf && squid -f /etc/squid/squid.conf -k reconfigure
+            fi
+          done) &
+          exec squid -f /etc/squid/squid.conf -NYC
         ports: [{name: proxy, containerPort: 3128}]
         readinessProbe: {tcpSocket: {port: proxy}, periodSeconds: 10}
         livenessProbe: {tcpSocket: {port: proxy}, periodSeconds: 20}
@@ -83,6 +115,8 @@ spec:
         volumeMounts:
         - {name: conf, mountPath: /etc/squid/squid.conf, subPath: squid.conf, readOnly: true}
         - {name: forge, mountPath: /etc/squid/forge, readOnly: true}
+        - {name: setup, mountPath: /etc/squid/setup, readOnly: true}
+        - {name: agents, mountPath: /etc/squid/agents, readOnly: true}
         - {name: logs, mountPath: /var/log/squid}
         - {name: tmp, mountPath: /tmp}
         resources:
@@ -91,6 +125,9 @@ spec:
       volumes:
       - {name: conf, configMap: {name: egress-proxy}}
       - {name: forge, secret: {secretName: egress-forge-proxy, items: [{key: auth, path: auth}], defaultMode: 0444}}
+      - {name: setup, secret: {secretName: egress-setup-proxy, items: [{key: auth, path: auth}], defaultMode: 0444}}
+      # written by the operator (#599); optional, so the proxy starts before the first agent with spec.egressHosts
+      - {name: agents, secret: {secretName: egress-agent-proxy, optional: true, items: [{key: acl.conf, path: acl.conf}], defaultMode: 0444}}
       - {name: logs, emptyDir: {sizeLimit: 256Mi}}
       - {name: tmp, emptyDir: {}}
 ---
@@ -148,6 +185,8 @@ spec:
     ports: [{port: 8081}]
   - to: [{podSelector: {matchLabels: {app: claude-proxy}}}]   # model calls through the credential proxy (#66), direct
     ports: [{port: 8080}]
+  - to: [{podSelector: {matchLabels: {app: credential-broker}}}]   # project secrets in mode broker (#202), direct
+    ports: [{port: 8080}]
   # in-cluster Gitea (kind). NetworkPolicy cannot tell containers apart: the agent container reaches it too (it holds
   # no token since #64)
   - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${FORGE_NS}}}}]
@@ -156,6 +195,9 @@ spec:
     ports: [{port: 8080}]
   - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${PLATFORM_NS}}}, podSelector: {matchLabels: {app: contextforge}}}]
     ports: [{port: 4444}]
+  # registry cache (#203): the gateway of the npm, PyPI and Go caches (role registry_cache); no pod without it
+  - to: [{podSelector: {matchLabels: {app: registry-cache}}}]
+    ports: [{port: 4873}, {port: 3141}, {port: 3000}]
   # approvals (#67): the forge sidecar asks the API's internal endpoint for decisions (per-request secret, R73)
   - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${PLATFORM_NS}}}, podSelector: {matchLabels: {app: agentdev-api}}}]
     ports: [{port: 8081}]

@@ -29,8 +29,10 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Project is a group of repositories of one owner with its own
-          harness guide section.
+        description: |-
+          Project is a group of repositories of one owner with its own harness guide section. Not the deprecated
+          ProjectSecret.spec.project, which names one repository (now ProjectSecret.spec.repo, #647).
+          Admin configuration: the operator only reads Projects; agent and chat pods cannot write them.
         properties:
           apiVersion:
             description: |-
@@ -84,6 +86,10 @@ spec:
             - message: all repos of a project must have the same owner (one App installation)
               rule: self.repos.all(r, r.split('/')[0] == self.repos[0].split('/')[0])
         type: object
+        x-kubernetes-validations:
+        - message: Project name must be a DNS label of at most 50 characters
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && size(self.metadata.name)
+            <= 50
     served: true
     storage: true
     subresources: {}

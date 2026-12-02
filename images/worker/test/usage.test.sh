@@ -3,6 +3,7 @@
 # AGENTDEV_USAGE line, detects the rate limit and writes the local pause; usage_paused reads it and the operator key.
 #   bash images/worker/test/usage.test.sh      (bash >= 4, jq)
 set -uo pipefail
+export FORGE_API=http://127.0.0.1:1   # #621: a closed port, never the forge sidecar of the pod this test may run in
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d); trap 'rm -rf "${tmp}"' EXIT
 STATE="${tmp}/state"; mkdir -p "${STATE}"; export AGENT_NAME=a1 FORGE_USER=a1 JOB=issue-1
@@ -94,7 +95,7 @@ check "run_claude: unparsable output is not printed and the run fails" "[[ -z \"
 printf '#!/bin/sh\necho "SECRET-STDERR tool output" >&2\nexit 3\n' > "${tmp}/bin/claude"
 # shellcheck disable=SC2034  # read by check (eval)
 logged=$( log() { printf '%s\n' "$*"; }; run_claude "${tmp}" "p" 2>&1 )
-check "run_claude: stderr of the CLI is never logged" "[[ \"\${logged}\" != *SECRET-STDERR* && \"\${logged}\" == *'claude exited 3'* ]]"
+check "run_claude: raw stderr of the CLI is never logged (exit_record, #593, is not sourced here)" "[[ \"\${logged}\" != *SECRET-STDERR* && \"\${logged}\" == *'claude exited 3'* ]]"
 
 # #336: the exit log line goes to stderr, so result=$(run_claude ...) stays empty and never becomes a PR body.
 # usage_post is silent here like the real one (it posts to the sidecar); the stub above prints for the usage checks.
@@ -106,7 +107,7 @@ printf '#!/bin/sh\necho %s\nexit 1\n' "'{\"type\":\"result\",\"subtype\":\"error
 exitf="${tmp}/exit"; rm -f "${exitf}"
 # shellcheck disable=SC2034  # read by check (eval)
 logged=$( log() { printf '%s\n' "$*"; }; CLAUDE_EXIT_FILE="${exitf}" run_claude "${tmp}" "p" 2>&1 >/dev/null )
-check "#336: max turns gives class max-turns" "[[ \"\$(cat \"\${exitf}\")\" == '1 max-turns' && \"\${logged}\" == *'(max-turns;'* ]]"
+check "#336: max turns gives class max-turns" "[[ \"\$(cat \"\${exitf}\")\" == '1 max-turns' && \"\${logged}\" == *'(max-turns)'* ]]"
 check "#336: the class never carries the result text" "[[ \"\${logged}\" != *SECRET-TRANSCRIPT* && \"\$(cat \"\${exitf}\")\" != *SECRET* ]]"
 # shellcheck disable=SC1090
 source <(sed -n '/^stopped_note() {/,/^}/p' "${here}/../agent-loop.sh")

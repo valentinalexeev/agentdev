@@ -30,11 +30,14 @@ type ProjectSpec struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:shortName=proj
+// +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') && size(self.metadata.name) <= 50",message="Project name must be a DNS label of at most 50 characters"
 // +kubebuilder:printcolumn:name="Forge",type=string,JSONPath=`.spec.forge`
 // +kubebuilder:printcolumn:name="Repos",type=string,JSONPath=`.spec.repos`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
-// Project is a group of repositories of one owner with its own harness guide section.
+// Project is a group of repositories of one owner with its own harness guide section. Not the deprecated
+// ProjectSecret.spec.project, which names one repository (now ProjectSecret.spec.repo, #647).
+// Admin configuration: the operator only reads Projects; agent and chat pods cannot write them.
 type Project struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

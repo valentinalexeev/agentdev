@@ -181,12 +181,18 @@ Asked in the issues with `needs-decision`; all answered "as proposed" on 2026-11
 4. Registry cache on GKE: **Artifact Registry remote repositories**; in-cluster caches as the fallback (#203).
 5. Non-GCE servers: **step-ca** (#204, ADR 0007).
 6. Ansible PR stage: **no server credentials** on PR heads (#204).
+7. Broker authentication (decision A, recorded on PR #272 on 2026-11-30): the credential broker authenticates an
+   agent by a **projected service-account token** (audience `credential-broker`, 600 s) checked with TokenReview,
+   not by a per-agent HMAC key. The broker holds no signing key (R128, #202).
 
 ## Implementation of D1 (#202)
 
-- **`ProjectSecret`** (`agentdev.dev/v1alpha1`, agents namespace): `scope` (`project` with `spec.project`, or
+- **`ProjectSecret`** (`agentdev.dev/v1alpha1`, agents namespace): `scope` (`repo` with `spec.repo`, or
   `agent` with `spec.agent`), `mode` (`broker` with `spec.broker.upstream`, header and scheme; or `env` with
   `spec.env.name` and `riskAccepted: true`). It holds no value. Scope, owner and mode are immutable (CEL).
+  Deprecated (#643): v1.3.0 named the repository `spec.project` and the scope `project`; both stay valid with the
+  same meaning until 2.0.0 (#648). Exactly one of `spec.repo` and `spec.project` is set (CEL); scope and field are
+  not paired, as `project` and `repo` mean the same.
   `identity`, `executor` and `ssh` need no stored value here (Workload Identity, `exec-*` Secrets, ADR 0007).
 - **Names:** the value of ProjectSecret `<n>` is the store key `agentdev-ps-<n>`; External Secrets Operator syncs it
   into the Secret `ps-<n>` (key `value`) in the agents namespace. The operator writes one `ExternalSecret ps-<n>` per

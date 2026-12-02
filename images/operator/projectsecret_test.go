@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -21,7 +24,7 @@ func psFixture() (*ProjectSecretReconciler, client.Client, *v1.ProjectSecret) {
 	_ = clientgoscheme.AddToScheme(s)
 	_ = v1.AddToScheme(s)
 	ps := &v1.ProjectSecret{ObjectMeta: metav1.ObjectMeta{Name: "npm", Namespace: ns, UID: "u1", Generation: 1},
-		Spec: v1.ProjectSecretSpec{Scope: "project", Project: "o/r", Mode: "broker",
+		Spec: v1.ProjectSecretSpec{Scope: "repo", Repo: "o/r", Mode: "broker",
 			Broker: &v1.ProjectSecretBroker{Upstream: "https://npm.example.com", Header: "Authorization", Scheme: "bearer"}}}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(ps).WithStatusSubresource(ps).Build()
 	return &ProjectSecretReconciler{Client: c, NS: ns, Store: "agentdev-secrets", Refresh: 60e9}, c, ps
@@ -127,5 +130,44 @@ func TestESStatus(t *testing.T) {
 	_ = unstructured.SetNestedSlice(es.Object, []any{map[string]any{"type": "Ready", "status": "False", "reason": "SecretStoreNotReady"}}, "status", "conditions")
 	if p, _, _ := esStatus(es); p != "error" {
 		t.Fatal(p)
+	}
+}
+
+// #643: a v1.3.0 object gets condition Deprecated and one Warning event; a new object gets neither.
+func TestProjectSecretDeprecatedEvent(t *testing.T) {
+	r, c, ps := psFixture()
+	ps.Spec.Scope, ps.Spec.Repo, ps.Spec.Project = "project", "", "o/r"
+	if err := c.Update(context.Background(), ps); err != nil {
+		t.Fatal(err)
+	}
+	rec := record.NewFakeRecorder(10)
+	r.Recorder = rec
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ps)}
+	for range 2 {
+		if _, err := r.Reconcile(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(rec.Events) != 1 {
+		t.Fatalf("events: %d, want 1", len(rec.Events))
+	}
+	if e := <-rec.Events; !strings.HasPrefix(e, "Warning Deprecated spec.project and scope project") {
+		t.Errorf("event %q", e)
+	}
+	var got v1.ProjectSecret
+	_ = c.Get(context.Background(), req.NamespacedName, &got)
+	if d := meta.FindStatusCondition(got.Status.Conditions, ConditionDeprecated); d == nil || d.Reason != "Deprecated" || d.Status != metav1.ConditionTrue {
+		t.Fatalf("conditions %+v", got.Status.Conditions)
+	}
+
+	r2, c2, ps2 := psFixture()
+	rec2 := record.NewFakeRecorder(10)
+	r2.Recorder = rec2
+	if _, err := r2.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ps2)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c2.Get(context.Background(), client.ObjectKeyFromObject(ps2), &got)
+	if len(rec2.Events) != 0 || meta.FindStatusCondition(got.Status.Conditions, ConditionDeprecated) != nil {
+		t.Errorf("new object reported deprecated: %+v", got.Status.Conditions)
 	}
 }
