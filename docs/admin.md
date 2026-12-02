@@ -4024,11 +4024,14 @@ Settings (Ansible `rollout:`, `config.env` on `kind`): `canary` (`ROLLOUT_CANARY
 integer from 1 to 100, `gate_seconds` is from 10 to 3600, and `gate_timeout_minutes` is from 1 to 1440.
 
 - **The canary.** The canary must run the new version and pass the health check. So the operator never uses an
-  agent that is paused or blocked. If the agent in `canary` is paused or blocked, the operator uses the first other
-  agent by name. A stopped agent (scale to zero) can be the canary: the operator starts it one time for the check.
-  When the canary starts its check, it stays the canary until the check ends. If all agents are paused or blocked,
-  the rollout stops and waits. Each agent shows `Waiting` with the reason `NoCanary`. To continue, resume one agent.
-  The rollout then continues.
+  agent that is paused or blocked. If the agent in `canary` is one of these, the operator uses the first other agent
+  by name. A stopped (scaled-to-zero, idle) agent can be the canary: the operator starts it for the check and stops
+  it again after the check passed. If every agent is paused or blocked, the rollout stops and waits. Each agent shows
+  `Waiting` with the reason `NoCanary`. To continue, resume one agent. The rollout then continues.
+- **The canary does not change during its check.** The operator records the canary in `status.rollout.canary`, so
+  an operator restart keeps it. If you pause or block the canary during its check, the operator does not pick
+  another agent. The rollout stops and waits, and the agents show `Waiting` with the reason `CanaryPaused`. Resume
+  the canary to continue, or revert the settings to roll back.
 - **The batch size.** The operator uses at most the number of agents minus one for `max_unavailable` (and at least
   1). So at least one agent keeps the previous version until the canary passes the check.
 

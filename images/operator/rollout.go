@@ -4,8 +4,10 @@ package main
 // URLs, limits: everything in Defaults). When the version changes (an upgrade), agents move to it a few at a time:
 //
 //  1. the canary first (ROLLOUT_CANARY; empty or not eligible: the first eligible agent by name). Eligible: not paused
-//     and not blocked. A stopped canary (scale-to-zero) is started once for the gate. Once chosen, the canary stays
-//     the same while its gate runs. No eligible agent: the rollout holds (Waiting, reason NoCanary) until one is;
+//     and not blocked. A stopped (scaled-to-zero) canary is started for the gate and stopped again when it passed.
+//     No eligible agent: the rollout holds (Waiting, reason NoCanary) until one is. The canary is sticky: once it is
+//     Updating it stays the canary (status.rollout.canary) until its gate passes or fails; paused or blocked mid-gate,
+//     the rollout holds (Waiting, reason CanaryPaused) instead of moving a second agent;
 //  2. the health gate: the canary's new pod must be ready and keep all containers running, without a restart, for
 //     ROLLOUT_GATE_SECONDS (default 120). The worker exits at start when its forge identity, forge access or Claude
 //     fails, so a broken image or setting restarts the container and fails the gate. The check is the operator's own
@@ -98,52 +100,60 @@ func (c RolloutConfig) effectiveMaxUnavailable(agents int) int {
 	return c.MaxUnavailable
 }
 
-// canaryEligible: the agent can carry the health gate: it has a StatefulSet and is not paused or blocked. A stopped
-// agent (scale-to-zero, replicas 0) is eligible: the reconciler starts the canary once for the gate.
+// reasonCanaryPaused: the rollout holds because the canary was paused or blocked during its health gate. The canary
+// is sticky (#262 review F2): it is not replaced mid-gate, so no second agent takes the unproven template.
+const reasonCanaryPaused = "CanaryPaused"
+
+// canaryEligible: the agent can carry the health gate: not paused and not blocked. A stopped (scaled-to-zero) agent is
+// eligible: the operator starts it for the gate and stops it again after (#262 review F1).
 func canaryEligible(a *v1.Agent, sts *appsv1.StatefulSet) bool {
 	return !a.Spec.Paused && sts != nil && sts.Annotations["agentdev/blocked"] != "true" && sts.Annotations["agentdev/paused"] != "true"
 }
 
-// canaryOf: the canary of version ver. An agent whose gate on ver is decided (passed or Failed) stays the canary. Else
-// an eligible agent already Updating on ver stays it (sticky: a stop or a restart of the operator does not move a
-// second agent). Else the configured canary if it is eligible, else the first eligible agent by name; "" when no
-// agent is eligible. stsOf returns an agent's StatefulSet (nil: none yet).
-func (c RolloutConfig) canaryOf(agents []v1.Agent, ver string, stsOf func(*v1.Agent) *appsv1.StatefulSet) string {
-	var decided, updating, names []string
+// stickyCanary: the agent recorded as the canary of version ver that has not passed or failed its gate yet ("" none).
+func stickyCanary(agents []v1.Agent, ver string) string {
 	for i := range agents {
-		a := &agents[i]
-		if st := a.Status.Rollout; st != nil && st.Version == ver &&
-			(st.Phase == RolloutFailed || (st.Phase == RolloutCurrent && st.Reason == reasonGatePassed)) {
-			decided = append(decided, a.Name)
-			continue
+		if st := agents[i].Status.Rollout; st != nil && st.Version == ver && st.Canary && st.Phase == RolloutUpdating {
+			return agents[i].Name
 		}
-		if !canaryEligible(a, stsOf(a)) {
-			continue
-		}
-		if st := a.Status.Rollout; st != nil && st.Version == ver && st.Phase == RolloutUpdating {
-			updating = append(updating, a.Name)
-		}
-		names = append(names, a.Name)
-	}
-	for _, set := range [][]string{decided, updating, names} {
-		if len(set) == 0 {
-			continue
-		}
-		for _, n := range set {
-			if n == c.Canary {
-				return n
-			}
-		}
-		sort.Strings(set)
-		return set[0]
 	}
 	return ""
 }
 
+// canaryOf: the canary of version ver and whether it is held (paused or blocked mid-gate). An agent already Updating as
+// the canary of ver stays the canary until its gate passes or fails (persisted in status.rollout.canary, so an
+// operator restart keeps it). Otherwise the configured canary if eligible, else the first eligible agent by name; ""
+// when no agent is eligible. stsOf returns an agent's StatefulSet (nil: none yet).
+func (c RolloutConfig) canaryOf(agents []v1.Agent, ver string, stsOf func(*v1.Agent) *appsv1.StatefulSet) (string, bool) {
+	if name := stickyCanary(agents, ver); name != "" {
+		for i := range agents {
+			if agents[i].Name == name {
+				return name, !canaryEligible(&agents[i], stsOf(&agents[i]))
+			}
+		}
+	}
+	names := make([]string, 0, len(agents))
+	for i := range agents {
+		a := &agents[i]
+		if !canaryEligible(a, stsOf(a)) {
+			continue
+		}
+		if a.Name == c.Canary {
+			return a.Name, false
+		}
+		names = append(names, a.Name)
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return "", false
+	}
+	return names[0], false
+}
+
 // canary: the canary of the agents in the namespace, read with the StatefulSets this operator owns.
-func (r *AgentReconciler) canary(ctx context.Context, agents []v1.Agent) (string, error) {
+func (r *AgentReconciler) canary(ctx context.Context, agents []v1.Agent) (string, bool, error) {
 	var err error
-	name := r.Rollout.withDefaults().canaryOf(agents, r.D.templateVersion(), func(a *v1.Agent) *appsv1.StatefulSet {
+	name, held := r.Rollout.withDefaults().canaryOf(agents, r.D.templateVersion(), func(a *v1.Agent) *appsv1.StatefulSet {
 		var s appsv1.StatefulSet
 		switch e := r.Get(ctx, types.NamespacedName{Namespace: a.Namespace, Name: "agent-" + a.Name}, &s); {
 		case e == nil:
@@ -153,7 +163,7 @@ func (r *AgentReconciler) canary(ctx context.Context, agents []v1.Agent) (string
 		}
 		return nil
 	})
-	return name, err
+	return name, held, err
 }
 
 // listAgents: all agents of the namespace, uncached when possible (see mayMove).
@@ -173,9 +183,10 @@ func (r *AgentReconciler) listAgents(ctx context.Context, namespace string) ([]v
 // It reads the rollout status of all agents, which this operator wrote (the only writer of Agent status). The read
 // is uncached (Direct): the cache can lag behind the Updating status that the previous reconcile wrote, and then two
 // agents would move with ROLLOUT_MAX_UNAVAILABLE=1. Reconciles run one at a time (MaxConcurrentReconciles 1), so the
-// API server already has the status of every agent moved before. canary is the current canary ("" none eligible).
-// The fleet moves only after some agent passed the health gate on this version with a running pod.
-func (r *AgentReconciler) mayMove(a *v1.Agent, agents []v1.Agent, canary string, hasPod bool) (bool, string, string) {
+// API server already has the status of every agent moved before. canary is the current canary ("" none eligible),
+// canaryHeld: it was paused or blocked mid-gate. The fleet moves only after some agent passed the health gate on this
+// version with a running pod.
+func (r *AgentReconciler) mayMove(a *v1.Agent, agents []v1.Agent, canary string, canaryHeld, hasPod bool) (bool, string, string) {
 	cfg := r.Rollout.withDefaults()
 	ver := r.D.templateVersion()
 	busy, gatePassed := 0, false
@@ -201,6 +212,8 @@ func (r *AgentReconciler) mayMove(a *v1.Agent, agents []v1.Agent, canary string,
 	switch {
 	case !gatePassed && canary == "":
 		return false, RolloutWaiting, reasonNoCanary + ": no agent can be the canary (every agent is paused or blocked); the rollout holds"
+	case !gatePassed && canaryHeld:
+		return false, RolloutWaiting, fmt.Sprintf("%s: the canary %s was paused or blocked during its health gate; the rollout holds until it is resumed", reasonCanaryPaused, canary)
 	case !gatePassed && a.Name == canary:
 		return true, "", ""
 	case !gatePassed:

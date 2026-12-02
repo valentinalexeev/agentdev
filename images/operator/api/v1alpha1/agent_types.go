@@ -307,6 +307,14 @@ type RolloutStatus struct {
 	Phase string `json:"phase,omitempty"`
 	// Why, for Waiting, Failed and Halted.
 	Reason string `json:"reason,omitempty"`
+	// Canary: this agent is the canary of Version. Sticky while it is Updating, so an operator restart or a pause
+	// does not move the canary to another agent mid-gate.
+	// +optional
+	Canary bool `json:"canary,omitempty"`
+	// StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate; it stops it
+	// again when the gate has passed.
+	// +optional
+	StartedForGate bool `json:"startedForGate,omitempty"`
 }
 
 // +kubebuilder:object:root=true
