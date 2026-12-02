@@ -260,7 +260,7 @@ func TestTemplateVersionFollowsSettings(t *testing.T) {
 	running := func(*v1.Agent) *appsv1.StatefulSet {
 		return &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}}
 	}
-	if (RolloutConfig{Canary: "x"}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", nil)}, running) != "a" {
+	if (RolloutConfig{Canary: "x"}).canaryOf([]v1.Agent{*agent("b", nil), *agent("a", nil)}, v, running) != "a" {
 		t.Fatal("unknown canary: the first agent by name")
 	}
 	_ = appsv1.OnDeleteStatefulSetStrategyType
@@ -293,7 +293,8 @@ func TestHeldAgentStillPauses(t *testing.T) {
 	}
 }
 
-// #262 review: a paused, blocked or podless agent is never the canary; the first eligible agent by name is.
+// #262 review: a paused or blocked agent is never the canary; the first eligible agent by name is. A stopped agent
+// (replicas 0, scale-to-zero) is eligible: the operator starts it for the gate.
 func TestCanarySkipsIneligibleAgents(t *testing.T) {
 	sts := map[string]*appsv1.StatefulSet{
 		"ann": {ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"agentdev/blocked": "true"}}, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}},
@@ -305,70 +306,141 @@ func TestCanarySkipsIneligibleAgents(t *testing.T) {
 	of := func(a *v1.Agent) *appsv1.StatefulSet { return sts[a.Name] }
 	paused := func(a *v1.Agent) { a.Spec.Paused = true }
 	agents := []v1.Agent{*agent("eve", nil), *agent("dan", nil), *agent("cid", nil), *agent("bob", paused), *agent("ann", nil)}
-	if got := (RolloutConfig{}).canaryOf(agents, of); got != "dan" {
-		t.Fatalf("canary %q, want dan (ann blocked, bob paused, cid without a pod)", got)
+	if got := (RolloutConfig{}).canaryOf(agents, "v", of); got != "cid" {
+		t.Fatalf("canary %q, want cid (ann blocked, bob paused; cid stopped is eligible)", got)
 	}
-	for _, c := range []string{"ann", "bob", "cid"} {
-		if got := (RolloutConfig{Canary: c}).canaryOf(agents, of); got != "dan" {
-			t.Fatalf("configured canary %s is not eligible: got %q, want dan", c, got)
+	for _, c := range []string{"ann", "bob"} {
+		if got := (RolloutConfig{Canary: c}).canaryOf(agents, "v", of); got != "cid" {
+			t.Fatalf("configured canary %s is not eligible: got %q, want cid", c, got)
 		}
 	}
-	if got := (RolloutConfig{Canary: "eve"}).canaryOf(agents, of); got != "eve" {
+	if got := (RolloutConfig{Canary: "eve"}).canaryOf(agents, "v", of); got != "eve" {
 		t.Fatalf("eligible configured canary: got %q", got)
 	}
-	if got := (RolloutConfig{}).canaryOf(agents[2:], of); got != "" {
+	if got := (RolloutConfig{}).canaryOf(agents[3:], "v", of); got != "" {
 		t.Fatalf("no eligible agent: got %q, want none", got)
 	}
 }
 
-// #262 review: a paused configured canary does not let the fleet move ungated; the next eligible agent is the canary
-// and the others wait for its health gate.
-func TestPausedCanaryIsReplaced(t *testing.T) {
+// #262 re-review F2: once the canary is Updating on the version, it stays the canary even when the configured or
+// first-by-name agent becomes eligible again; a decided gate (passed or Failed) stays with its agent.
+func TestCanaryIsSticky(t *testing.T) {
+	run := &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{Replicas: ptr.To[int32](1)}}
+	of := func(*v1.Agent) *appsv1.StatefulSet { return run }
+	with := func(n, ver, phase, reason string) v1.Agent {
+		a := agent(n, nil)
+		a.Status.Rollout = &v1.RolloutStatus{Version: ver, Phase: phase, Reason: reason}
+		return *a
+	}
+	agents := []v1.Agent{with("ann", "v", RolloutWaiting, ""), with("bob", "v", RolloutUpdating, "health gate: ..."), with("cid", "v", RolloutWaiting, "")}
+	if got := (RolloutConfig{Canary: "ann"}).canaryOf(agents, "v", of); got != "bob" {
+		t.Fatalf("updating canary bob: got %q", got)
+	}
+	if got := (RolloutConfig{}).canaryOf(agents, "w", of); got != "ann" {
+		t.Fatalf("Updating on another version is not sticky: got %q, want ann", got)
+	}
+	agents[2] = with("cid", "v", RolloutFailed, "container agent of the new pod exited 1 (Error)")
+	if got := (RolloutConfig{}).canaryOf(agents, "v", of); got != "cid" {
+		t.Fatalf("failed canary cid stays the canary: got %q", got)
+	}
+}
+
+// #262 re-review F2: ann is paused, so bob is the canary and Updating on the new template. The router stops bob and
+// ann is resumed before bob's gate passed. bob stays the canary and is started again; ann does not move.
+func TestCanaryDoesNotFlip(t *testing.T) {
 	r, c, now := rolloutSetup(t)
-	r.Rollout.Canary = "ann"
-	var a v1.Agent
-	if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "ann"}, &a); err != nil {
-		t.Fatal(err)
-	}
-	a.Spec.Paused = true
-	if err := c.Update(context.Background(), &a); err != nil {
-		t.Fatal(err)
-	}
-	reconcileAll(t, r)
-	reconcileAll(t, r)
-	if imageOf(t, c, "ann") != "worker:dev" || imageOf(t, c, "bob") != "worker:B" || imageOf(t, c, "cid") != "worker:dev" {
-		t.Fatalf("paused canary: ann %s bob %s cid %s, want only bob moved", imageOf(t, c, "ann"), imageOf(t, c, "bob"), imageOf(t, c, "cid"))
-	}
-	for _, n := range []string{"ann", "cid"} {
-		if p := rolloutOf(t, c, n); p.Phase != RolloutWaiting {
-			t.Fatalf("%s: %+v, want Waiting for the canary bob", n, p)
+	setAgent := func(n string, mut func(*v1.Agent)) {
+		var a v1.Agent
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: n}, &a); err != nil {
+			t.Fatal(err)
 		}
+		mut(&a)
+		if err := c.Update(context.Background(), &a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{"ann", "bob", "cid"} {
+		setAgent(n, func(a *v1.Agent) { a.Spec.ScaleToZero = nil })
+	}
+	setAgent("ann", func(a *v1.Agent) { a.Spec.Paused = true })
+	reconcileAll(t, r)
+	if imageOf(t, c, "bob") != "worker:B" || rolloutOf(t, c, "bob").Phase != RolloutUpdating {
+		t.Fatalf("canary bob: %s %+v", imageOf(t, c, "bob"), rolloutOf(t, c, "bob"))
+	}
+	s := getSTS(t, c, "bob")
+	s.Spec.Replicas = ptr.To[int32](0) // the router stops the canary before its gate
+	if err := c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-bob-0", Namespace: ns}})
+	setAgent("ann", func(a *v1.Agent) { a.Spec.Paused = false })
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if imageOf(t, c, "ann") != "worker:dev" || imageOf(t, c, "cid") != "worker:dev" {
+		t.Fatalf("the canary flipped: ann %s cid %s", imageOf(t, c, "ann"), imageOf(t, c, "cid"))
+	}
+	if *getSTS(t, c, "bob").Spec.Replicas != 1 {
+		t.Fatal("the stopped canary must be started again for its gate")
 	}
 	fakeNewPod(t, c, "bob", *now, 0)
 	*now = now.Add(3 * time.Minute)
 	reconcileAll(t, r)
 	reconcileAll(t, r)
-	if rolloutOf(t, c, "bob").Reason != reasonGatePassed || imageOf(t, c, "cid") != "worker:B" {
-		t.Fatalf("after bob passed: bob %+v, cid %s", rolloutOf(t, c, "bob"), imageOf(t, c, "cid"))
+	if rolloutOf(t, c, "bob").Reason != reasonGatePassed {
+		t.Fatalf("bob: %+v", rolloutOf(t, c, "bob"))
 	}
 }
 
-// #262 review: no eligible canary (every agent stopped or paused): the rollout holds with NoCanary, nobody moves.
-func TestNoCanaryHoldsRollout(t *testing.T) {
-	r, c, _ := rolloutSetup(t)
+// #262 re-review F1: an idle scale-to-zero fleet (every agent at replicas 0) is upgraded: the operator starts the
+// canary once for the gate, the others wait for it, then move without a start.
+func TestIdleFleetStartsCanary(t *testing.T) {
+	r, c, now := rolloutSetup(t)
 	for _, n := range []string{"ann", "bob", "cid"} {
+		var a v1.Agent
+		_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: n}, &a)
+		a.Spec.ScaleToZero = nil // scale-to-zero: the router owns replicas
+		_ = c.Update(context.Background(), &a)
 		s := getSTS(t, c, n)
 		s.Spec.Replicas = ptr.To[int32](0)
 		if err := c.Update(context.Background(), s); err != nil {
 			t.Fatal(err)
 		}
+		_ = c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-" + n + "-0", Namespace: ns}})
 	}
-	// scale-to-zero agents: the router owns replicas, so a reconcile keeps them stopped
-	for _, n := range []string{"ann", "bob", "cid"} {
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if imageOf(t, c, "ann") != "worker:B" || *getSTS(t, c, "ann").Spec.Replicas != 1 {
+		t.Fatalf("canary ann: image %s replicas %d, want moved and started", imageOf(t, c, "ann"), *getSTS(t, c, "ann").Spec.Replicas)
+	}
+	for _, n := range []string{"bob", "cid"} {
+		if imageOf(t, c, n) != "worker:dev" || rolloutOf(t, c, n).Phase != RolloutWaiting {
+			t.Fatalf("%s: image %s %+v, want Waiting for the canary", n, imageOf(t, c, n), rolloutOf(t, c, n))
+		}
+	}
+	fakeNewPod(t, c, "ann", *now, 0)
+	*now = now.Add(3 * time.Minute)
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	for _, n := range []string{"bob", "cid"} {
+		if imageOf(t, c, n) != "worker:B" || *getSTS(t, c, n).Spec.Replicas != 0 {
+			t.Fatalf("%s after the gate: image %s replicas %d, want moved and stopped", n, imageOf(t, c, n), *getSTS(t, c, n).Spec.Replicas)
+		}
+	}
+}
+
+// #262 review: no eligible canary (every agent paused or blocked): the rollout holds with NoCanary, nobody moves.
+func TestNoCanaryHoldsRollout(t *testing.T) {
+	r, c, _ := rolloutSetup(t)
+	for _, n := range []string{"ann", "bob"} {
 		var a v1.Agent
 		_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: n}, &a)
-		a.Spec.ScaleToZero = nil
+		a.Spec.Paused = true
 		_ = c.Update(context.Background(), &a)
+	}
+	s := getSTS(t, c, "cid")
+	s.Annotations["agentdev/blocked"] = "true"
+	if err := c.Update(context.Background(), s); err != nil {
+		t.Fatal(err)
 	}
 	reconcileAll(t, r)
 	reconcileAll(t, r)

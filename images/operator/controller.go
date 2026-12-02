@@ -296,8 +296,9 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		default: // scale-to-zero and existing: the router owns replicas
 			sts.Spec.Replicas = current
 		}
-		// the canary of a new version runs once so the health gate can check it (#176); idle, it stops again
-		if isCanary && !a.Spec.Paused && !blocked && rolloutPending(&a, ver) {
+		// the canary of a new version runs once so the health gate can check it (#176), also when scaled to zero;
+		// after the gate it stops again when idle. A held canary (the rollout stopped) is not started.
+		if isCanary && !hold && !a.Spec.Paused && !blocked && rolloutPending(&a, ver) {
 			sts.Spec.Replicas = ptr.To[int32](1)
 		}
 		return controllerutil.SetControllerReference(&a, sts, r.Scheme())
