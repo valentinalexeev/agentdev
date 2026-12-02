@@ -4,6 +4,9 @@
 - name: Custom toolchains do not use the name of a built-in preset (#565)
   ansible.builtin.include_tasks: preset_names.yml
 
+- name: Rollout settings are valid (#176)
+  ansible.builtin.include_tasks: rollout_values.yml
+
 - name: Namespaces with the cost labels (#184)
   kubernetes.core.k8s:
     context: "{{ operator_context }}"

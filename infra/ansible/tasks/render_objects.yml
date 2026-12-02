@@ -46,6 +46,20 @@
       {{ ([claude_effort | default('', true)] + (agents | default([]) | map(attribute='effort', default='') | list))
          | map('string') | select | list }}
 
+# #176: the operator falls back to the defaults on a bad rollout value, which hides a typo. The kind check is
+# roles/operator/tasks/rollout_values.yml.
+- name: Check the rollout settings
+  ansible.builtin.assert:
+    that:
+      - (rollout.canary | default('') | string) is match('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$')
+      - (rollout.max_unavailable | default(1) | string) is match('^[1-9][0-9]{0,4}$')
+      - (rollout.gate_seconds | default(120) | string) is match('^[1-9][0-9]{0,5}$')
+      - (rollout.gate_timeout_minutes | default(15) | string) is match('^[1-9][0-9]{0,4}$')
+    fail_msg: >-
+      rollout: canary is empty or an agent name, max_unavailable, gate_seconds and gate_timeout_minutes are whole
+      numbers of 1 or more (docs/admin.md, Upgrade an instance). Found: {{ rollout | default({}) }}
+    quiet: true
+
 - name: Egress hosts as FQDNNetworkPolicy matches (agents' proxy and executor proxy)
   ansible.builtin.set_fact:
     # the agents' proxy reaches the instance-wide list, the forge and setup hosts and every agent's own hosts

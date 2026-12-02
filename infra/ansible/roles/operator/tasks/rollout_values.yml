@@ -1,0 +1,14 @@
+---
+# #176: the rollout settings are checked here, not only by the operator (it falls back to the defaults on a bad value,
+# which hides a typo). tests/operator_rollout_values.yml runs this file. GKE has the same check in tasks/render_objects.yml.
+- name: Rollout settings are valid (#176)
+  ansible.builtin.assert:
+    that:
+      - (operator_rollout.canary | default('') | string) is match('^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$')
+      - (operator_rollout.max_unavailable | default(1) | string) is match('^[1-9][0-9]{0,4}$')
+      - (operator_rollout.gate_seconds | default(120) | string) is match('^[1-9][0-9]{0,5}$')
+      - (operator_rollout.gate_timeout_minutes | default(15) | string) is match('^[1-9][0-9]{0,4}$')
+    fail_msg: >-
+      operator_rollout: canary is empty or an agent name, max_unavailable, gate_seconds and gate_timeout_minutes are
+      whole numbers of 1 or more (docs/admin.md, Upgrade an instance). Found: {{ operator_rollout }}
+    quiet: true
