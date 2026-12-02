@@ -7,7 +7,7 @@ import {
 } from './api'
 import { Drawer as Modal, PageHead } from './ui'
 
-const EMPTY: NewSecret = { name: '', scope: 'project', project: '', mode: 'broker', broker: { upstream: '', scheme: 'bearer' }, value: '' }
+const EMPTY: NewSecret = { name: '', scope: 'repo', repo: '', mode: 'broker', broker: { upstream: '', scheme: 'bearer' }, value: '' }
 
 export function Secrets({ token, onExpired }: { token: string; onExpired: () => void }) {
   const [list, setList] = useState<ProjectSecret[] | null>(null)
@@ -42,7 +42,7 @@ export function Secrets({ token, onExpired }: { token: string; onExpired: () => 
             {list.map((s) => (
               <tr key={s.name}>
                 <td><code>{s.name}</code>{s.description && <div className="agd-muted">{s.description}</div>}</td>
-                <td>{s.scope === 'project' ? `project ${s.project}` : `agent ${s.agent}`}</td>
+                <td>{s.scope === 'repo' ? `repo ${s.repo}` : `agent ${s.agent}`}{s.deprecated && <small title="Deprecated, removed in 2.0.0: delete and add the secret again to use repo"> ({s.deprecated}: deprecated)</small>}</td>
                 <td>
                   {s.mode === 'broker'
                     ? <>broker: <code>{s.upstream}</code> ({s.header} {s.scheme})</>
@@ -83,7 +83,7 @@ function AddSecret({ token, onExpired, onClose, onDone }: { token: string; onExp
   const { busy, notice, run } = useAction(onExpired, onDone)
   const errs = [
     secretNameError(s.name),
-    s.scope === 'project' ? (s.project ? repoError(s.project) : 'repository: owner/name') : nameError(s.agent ?? ''),
+    s.scope === 'repo' ? (s.repo ? repoError(s.repo) : 'repository: owner/name') : nameError(s.agent ?? ''),
     s.mode === 'broker' ? upstreamError(s.broker?.upstream ?? '') : envNameError(s.env?.name ?? ''),
     s.mode === 'env' && !s.env?.riskAccepted ? 'mode env: accept the risk' : '',
     s.value.trim() === '' ? 'value: required' : '',
@@ -91,7 +91,7 @@ function AddSecret({ token, onExpired, onClose, onDone }: { token: string; onExp
   const set = (p: Partial<NewSecret>) => setS({ ...s, ...p })
   const save = () => {
     const body: NewSecret = { ...s }
-    if (s.scope === 'project') delete body.agent; else delete body.project
+    if (s.scope === 'repo') delete body.agent; else delete body.repo
     if (s.mode === 'broker') delete body.env; else delete body.broker
     if (!body.description) delete body.description
     run(() => createSecret(token, body))
@@ -102,13 +102,13 @@ function AddSecret({ token, onExpired, onClose, onDone }: { token: string; onExp
         <label>Name <input value={s.name} onChange={(e) => set({ name: e.target.value })} autoComplete="off" /></label>
         <label>Scope{' '}
           <select value={s.scope} onChange={(e) => set({ scope: e.target.value as NewSecret['scope'] })}>
-            <option value="project">all agents of a repository</option>
+            <option value="repo">all agents of a repository</option>
             <option value="agent">one agent</option>
           </select>
         </label>
-        {s.scope === 'project'
+        {s.scope === 'repo'
           ? <>
-              <label>Repository <input value={s.project ?? ''} placeholder="owner/name" onChange={(e) => set({ project: e.target.value })} /></label>
+              <label>Repository <input value={s.repo ?? ''} placeholder="owner/name" onChange={(e) => set({ repo: e.target.value })} /></label>
               <label>Forge{' '}
                 <select value={s.forge ?? 'gitea'} onChange={(e) => set({ forge: e.target.value as NewSecret['forge'] })}>
                   <option value="gitea">Gitea</option><option value="github">GitHub</option>

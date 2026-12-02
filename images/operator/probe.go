@@ -373,6 +373,7 @@ func (s *ProbeServer) sensitive(ctx context.Context, e *v1.Executor, t *v1.SSHTa
 		case a.Status.State == "allowed" && a.Status.ContentHash == a.Spec.ContentHash && a.Status.DecidedAt != nil &&
 			!a.Status.DecidedAt.After(a.Spec.Expires.Time) && now.Before(a.Status.DecidedAt.Add(probeApprovalTT)):
 			used, err := s.approvalUsed(ctx, a.Name)
+			used = used || a.Annotations[probeConsumedAnnotation] != ""
 			if err != nil {
 				return "", probeAnswer{Status: "error", Message: err.Error()}
 			}
@@ -394,6 +395,36 @@ func (s *ProbeServer) sensitive(ctx context.Context, e *v1.Executor, t *v1.SSHTa
 	return "", probeAnswer{Status: "pending", Message: fmt.Sprintf("check %s is sensitive: approval %s requested on issue "+
 		"#%d of %s. Call server_check again with the same arguments after a person approved it (valid once, for %s).",
 		pr.Name, id, e.Status.ProbeIssue, e.Spec.Repo, probeApprovalTT)}
+}
+
+// probeConsumedAnnotation (#618) marks a probe approval as used, with the name of its run. It is set before the run is
+// created, with a resourceVersion-guarded update, so the approval stays used even if the run is deleted later.
+const probeConsumedAnnotation = "agentdev.dev/probe-consumed"
+
+// consumeApproval marks the approval used (atomic: the update carries the resourceVersion that was read, so of two
+// concurrent calls only one succeeds). A missing, already consumed or concurrently changed approval is refused.
+func (s *ProbeServer) consumeApproval(ctx context.Context, approval, run string) (bool, error) {
+	var a v1.Approval
+	if err := s.P.Direct.Get(ctx, types.NamespacedName{Namespace: s.P.C.AgentsNS, Name: approval}, &a); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if a.Annotations[probeConsumedAnnotation] != "" || a.ResourceVersion == "" {
+		return false, nil
+	}
+	if a.Annotations == nil {
+		a.Annotations = map[string]string{}
+	}
+	a.Annotations[probeConsumedAnnotation] = run
+	if err := s.P.Update(ctx, &a); err != nil {
+		if apierrors.IsConflict(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // approvalUsed: a probe run that used the approval exists (single use).
@@ -486,6 +517,16 @@ func (s *ProbeServer) run(ctx context.Context, e *v1.Executor, t *v1.SSHTarget, 
 		Args: req.Args, Approval: approval}}
 	if err := controllerutil.SetControllerReference(e, r, s.P.Scheme()); err != nil {
 		return probeAnswer{Status: "error", Message: err.Error()}
+	}
+	if approval != "" {
+		// #618: consumed on the Approval itself first, so deleting the run does not make it usable again
+		ok, err := s.consumeApproval(ctx, approval, name)
+		if err != nil {
+			return probeAnswer{Status: "error", Message: "approval: " + err.Error()}
+		}
+		if !ok {
+			return probeAnswer{Status: "refused", Message: "approval " + approval + " was already used; call again to request a new one"}
+		}
 	}
 	if err := s.P.Create(ctx, r); err != nil {
 		if apierrors.IsAlreadyExists(err) && approval != "" {

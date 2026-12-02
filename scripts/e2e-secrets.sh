@@ -24,7 +24,7 @@ k -n "$ns" apply -f - >/dev/null <<EOF
 apiVersion: agentdev.dev/v1alpha1
 kind: ProjectSecret
 metadata: {name: $name}
-spec: {scope: project, project: owner/repo, mode: broker, broker: {upstream: "https://registry.example.com"}}
+spec: {scope: repo, repo: owner/repo, mode: broker, broker: {upstream: "https://registry.example.com"}}
 EOF
 for _ in $(seq 20); do k -n "$ns" get externalsecret "ps-$name" >/dev/null 2>&1 && break; sleep 1; done
 k -n "$ns" get externalsecret "ps-$name" >/dev/null 2>&1 && ok "operator made ExternalSecret ps-$name" || no "no ExternalSecret"
@@ -47,11 +47,11 @@ out=$(k -n "$ns" apply -f - 2>&1 <<EOF
 apiVersion: agentdev.dev/v1alpha1
 kind: ProjectSecret
 metadata: {name: e2e-env}
-spec: {scope: agent, agent: a, project: owner/repo, mode: env, env: {name: ANTHROPIC_API_KEY, riskAccepted: true}}
+spec: {scope: agent, agent: a, repo: owner/repo, mode: env, env: {name: ANTHROPIC_API_KEY, riskAccepted: true}}
 EOF
 ) && no "reserved env name accepted" || { [[ "$out" == *"reserved variable name"* ]] && ok "CEL refuses a reserved env name" || no "unexpected: $out"; }
-out=$(k -n "$ns" patch projectsecret "$name" --type=merge -p '{"spec":{"project":"other/repo"}}' 2>&1) \
-  && no "project changed" || { [[ "$out" == *immutable* ]] && ok "CEL keeps the project immutable" || no "unexpected: $out"; }
+out=$(k -n "$ns" patch projectsecret "$name" --type=merge -p '{"spec":{"repo":"other/repo"}}' 2>&1) \
+  && no "repo changed" || { [[ "$out" == *immutable* ]] && ok "CEL keeps the repo immutable" || no "unexpected: $out"; }
 out=$(k -n "$ns" patch projectsecret "$name" --type=merge -p '{"spec":{"forge":"github"}}' 2>&1) \
   && no "forge changed" || { [[ "$out" == *immutable* ]] && ok "CEL keeps the forge immutable" || no "unexpected: $out"; }
 
@@ -107,7 +107,7 @@ spec: {repo: owner/repo, claudeSecret: claude-shared, paused: true}
 apiVersion: agentdev.dev/v1alpha1
 kind: ProjectSecret
 metadata: {name: e2e-web}
-spec: {scope: agent, agent: e2e-brk, project: owner/repo, mode: broker, broker: {upstream: "https://example.com"}}
+spec: {scope: agent, agent: e2e-brk, repo: owner/repo, mode: broker, broker: {upstream: "https://example.com"}}
 EOF
   printf '%s' "$val1" | k -n "$vns" create secret generic agentdev-ps-e2e-web --from-file=value=/dev/stdin >/dev/null 2>&1
   # R128: agents authenticate with a projected token (audience credential-broker); the operator makes agent-e2e-brk

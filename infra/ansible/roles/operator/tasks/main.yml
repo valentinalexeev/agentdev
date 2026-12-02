@@ -105,6 +105,7 @@
              | reject('in', registry_proxy_upstream_hosts | default([]) if registry_proxy | default('off') != 'off' else [])
              | join(' ') }}
         REGISTRY_PROXY: "{{ registry_proxy | default('off') }}"   # harness guide (#206): names the registry cache (#203)
+        REGISTRY_UPSTREAM_HOSTS: "{{ registry_proxy_upstream_hosts | default([]) | join(' ') }}"   # #625
         # harness guide (#206): obs-mcp offers server_checks (PROBE_URL), so the guide may list the checks
         OBS_MCP_PROBES: "{{ ((obs_mcp.enabled | default(false) | bool) and (obs_mcp.server_checks | default(true) | bool)) | string | lower }}"
         # custom toolchains (#598): the JSON as the content of a YAML double-quoted string (a JSON string without quotes);

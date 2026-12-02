@@ -14,11 +14,13 @@ import (
 	"fmt"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -52,6 +54,8 @@ type ProjectSecretReconciler struct {
 	// Property is the key inside the remote value: "value" for the Kubernetes provider (kind: the value Secret has one
 	// key, value), "" for GCP Secret Manager (the payload is the value itself)
 	Property string
+	// Recorder writes the Warning event Deprecated when an object uses spec.project or scope project (#643); nil: none.
+	Recorder record.EventRecorder
 }
 
 // desiredExternalSecret is the ExternalSecret for one ProjectSecret. creationPolicy Owner: ESO owns ps-<name> and
@@ -118,6 +122,23 @@ func esStatus(es *unstructured.Unstructured) (phase, msg string, synced *metav1.
 	return "pending", "waiting for External Secrets Operator", nil
 }
 
+// ConditionDeprecated is True on a ProjectSecret that uses spec.project or scope project (#643).
+const ConditionDeprecated = "Deprecated"
+
+// conditionsEqual compares type, status, reason, message and generation (not the transition time).
+func conditionsEqual(a, b []metav1.Condition) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, c := range a {
+		o := meta.FindStatusCondition(b, c.Type)
+		if o == nil || o.Status != c.Status || o.Reason != c.Reason || o.Message != c.Message || o.ObservedGeneration != c.ObservedGeneration {
+			return false
+		}
+	}
+	return true
+}
+
 func clipMsg(s string) string {
 	if len(s) > 300 {
 		return s[:300] + "..."
@@ -164,7 +185,21 @@ func (r *ProjectSecretReconciler) setStatus(ctx context.Context, ps *v1.ProjectS
 	st := v1.ProjectSecretStatus{Phase: phase, Message: msg, SecretName: ProjectSecretPrefix + ps.Name, SyncedAt: synced, ObservedGeneration: ps.Generation,
 		Conditions: append([]metav1.Condition(nil), ps.Status.Conditions...)}
 	meta.SetStatusCondition(&st.Conditions, projectSecretReady(phase, msg, ps.Generation))
-	if len(ps.Status.Conditions) == 0 || ps.Status.Phase != st.Phase || ps.Status.Message != st.Message || ps.Status.ObservedGeneration != st.ObservedGeneration ||
+	// deprecated names (#643, removal in 2.0.0 by #648): condition Deprecated, reason Deprecated, and one Warning
+	// event when it appears (or the generation changes); it disappears once the object uses spec.repo and scope repo
+	depCond := meta.FindStatusCondition(ps.Status.Conditions, ConditionDeprecated)
+	if d := psDeprecated(&ps.Spec); d != "" {
+		depMsg := d + " is deprecated and removed in 2.0.0: recreate the ProjectSecret with spec.repo and scope repo"
+		if r.Recorder != nil && (depCond == nil || depCond.ObservedGeneration != ps.Generation) {
+			r.Recorder.Event(ps, corev1.EventTypeWarning, "Deprecated", depMsg)
+		}
+		meta.SetStatusCondition(&st.Conditions, metav1.Condition{Type: ConditionDeprecated, Status: metav1.ConditionTrue,
+			Reason: "Deprecated", Message: depMsg, ObservedGeneration: ps.Generation})
+	} else {
+		meta.RemoveStatusCondition(&st.Conditions, ConditionDeprecated)
+	}
+	conditionsChanged := !conditionsEqual(ps.Status.Conditions, st.Conditions)
+	if conditionsChanged || len(ps.Status.Conditions) == 0 || ps.Status.Phase != st.Phase || ps.Status.Message != st.Message || ps.Status.ObservedGeneration != st.ObservedGeneration ||
 		ps.Status.SecretName != st.SecretName || !synced.Equal(ps.Status.SyncedAt) {
 		ps.Status = st
 		if err := r.Status().Update(ctx, ps); err != nil {

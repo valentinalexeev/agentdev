@@ -61,9 +61,24 @@ func coversHost(h, host string) bool {
 	return h == host
 }
 
+// coversRegistryUpstream (#625): with the registry cache on, an own host never reopens a public registry the cache
+// replaces (REGISTRY_UPSTREAM_HOSTS, the playbook's registry_proxy_upstream_hosts), so the agent cannot bypass it.
+func (r *AgentReconciler) coversRegistryUpstream(h string) bool {
+	if r.D.RegistryProxy != "cluster" && r.D.RegistryProxy != "artifact_registry" {
+		return false
+	}
+	for _, u := range strings.Fields(strings.ToLower(r.D.RegistryUpstreamHosts)) {
+		if coversHost(h, u) {
+			return true
+		}
+	}
+	return false
+}
+
 // agentEgressHosts is the sorted list of an agent's own hosts (spec.egressHosts). Invalid entries are dropped
 // (fail closed if the CRD was changed or bypassed). With the credential proxy on, an entry that covers the Claude API
-// is dropped too: an agent's own hosts never reopen the path around claude-proxy (R64).
+// is dropped too: an agent's own hosts never reopen the path around claude-proxy (R64). The same for the public
+// registries while the registry cache is on (#625).
 func (r *AgentReconciler) agentEgressHosts(a *v1.Agent) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -73,6 +88,9 @@ func (r *AgentReconciler) agentEgressHosts(a *v1.Agent) []string {
 			continue
 		}
 		if r.D.ClaudeProxyURL != "" && coversHost(h, r.claudeUpstreamHost()) {
+			continue
+		}
+		if r.coversRegistryUpstream(h) {
 			continue
 		}
 		seen[h] = true

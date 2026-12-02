@@ -197,12 +197,12 @@ rules:
   - agentdev.dev
   resources:
   - approvals
-  - securityevents
   verbs:
   - create
   - delete
   - get
   - list
+  - update
   - watch
 - apiGroups:
   - agentdev.dev
@@ -244,6 +244,16 @@ rules:
   - mcpprojects/finalizers
   verbs:
   - update
+- apiGroups:
+  - agentdev.dev
+  resources:
+  - securityevents
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
 - apiGroups:
   - apps
   resourceNames:
