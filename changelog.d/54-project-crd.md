@@ -14,9 +14,7 @@ New CRD `Project` (`agentdev.dev/v1alpha1`, short name `proj`): a named group of
 with `spec.forge`, `spec.repos` and `spec.guideAppend` (max. 8 KiB). Its name is a DNS label of at most 50 characters.
 New optional Agent field `spec.project` names a Project in the same namespace. The operator appends the project text
 to the harness guide of each agent of the project, under its own heading after the agentdev part, with control
-characters removed. An Agent without `spec.project` has the same pod and guide as before. Not the same as the
-deprecated `ProjectSecret.spec.project` (one repository, now `spec.repo`, #647). Docs: `docs/admin.md`, "Add a
-project guide for the agents of a project".
+characters removed. Docs: `docs/admin.md`, "Add a project guide for the agents of a project".
 
 ## Upgrade
 
@@ -26,6 +24,8 @@ project guide for the agents of a project".
 
 ## Description
 
+An Agent without `spec.project` has the same pod and guide as before. A Project is not the deprecated
+`ProjectSecret.spec.project` (one repository, now `spec.repo`, #647).
 Condition `ProjectValid` on the Agent shows a project that is missing, on another forge or without the agent's
 repository; the agent then runs without the project section. `guideAppend` is trusted admin configuration: only the
 operator reads Projects, and no agent, chat or API role can write them (`TestNobodyWritesProjects`). Security notes:
