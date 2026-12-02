@@ -311,8 +311,9 @@ type RolloutStatus struct {
 	// does not move the canary to another agent mid-gate.
 	// +optional
 	Canary bool `json:"canary,omitempty"`
-	// StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate; it stops it
-	// again when the gate fails (a passed canary stops through its idle timer).
+	// StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate. Kept until the
+	// canary is back at its normal scale: a passed gate hands it to the idle path; a failed gate stops it again
+	// (drained first when it runs a job).
 	// +optional
 	StartedForGate bool `json:"startedForGate,omitempty"`
 }

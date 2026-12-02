@@ -4025,9 +4025,11 @@ integer from 1 to 100, `gate_seconds` is from 10 to 3600, and `gate_timeout_minu
 
 - **The canary.** The canary must run the new version and pass the health check. So the operator never uses an
   agent that is paused or blocked. If the agent in `canary` is one of these, the operator uses the first other agent
-  by name. A stopped (scaled-to-zero, idle) agent can be the canary: the operator starts it for the check. If the
-  check passes, the agent stops again when it is idle, so a job that it got during the check is not stopped. If the
-  check fails, the operator stops the agent. If every agent is paused or blocked, the rollout stops and waits. Each agent shows
+  by name. A stopped (scaled-to-zero, idle) agent can be the canary: the operator starts it for the check. After a
+  passed check, the agent stops again when it is idle, like any scale-to-zero agent, so a job that the router gave it
+  during the check finishes. After a failed check (a crash loop, or not ready in time, for example `Pending`), the
+  operator puts the canary back on its previous version and stops it again. If the canary runs a job, the operator
+  waits for the job first (drain, at most `DRAIN_MAX_MINUTES`). The canary shows `Failed` with the reason. If every agent is paused or blocked, the rollout stops and waits. Each agent shows
   `Waiting` with the reason `NoCanary`. To continue, resume one agent. The rollout then continues.
 - **The canary does not change during its check.** The operator records the canary in `status.rollout.canary`, so
   an operator restart keeps it. If you pause or block the canary during its check, the operator does not pick

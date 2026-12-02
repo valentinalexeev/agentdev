@@ -354,9 +354,9 @@ func TestPausedCanaryIsReplaced(t *testing.T) {
 	}
 }
 
-// idleFleet: rolloutSetup with every agent scale-to-zero (the default) and stopped by the router.
-func idleFleet(t *testing.T) (*AgentReconciler, client.Client, *time.Time) {
-	t.Helper()
+// #262 review F1: an idle scale-to-zero fleet (every agent stopped, the default) still upgrades: the canary is started
+// for the gate, passes it, is stopped again, and the stopped agents then move without being started.
+func TestIdleFleetCompletesRollout(t *testing.T) {
 	r, c, now := rolloutSetup(t)
 	for _, n := range []string{"ann", "bob", "cid"} {
 		var a v1.Agent
@@ -372,14 +372,6 @@ func idleFleet(t *testing.T) (*AgentReconciler, client.Client, *time.Time) {
 		}
 		_ = c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-" + n + "-0", Namespace: ns}})
 	}
-	return r, c, now
-}
-
-// #262 review F1: an idle scale-to-zero fleet (every agent stopped, the default) still upgrades: the canary is started
-// for the gate and passes it, and the stopped agents then move without being started. F4: the passed canary is not
-// stopped by the operator (a job the router gave it could run); its idle timer stops it.
-func TestIdleFleetCompletesRollout(t *testing.T) {
-	r, c, now := idleFleet(t)
 	reconcileAll(t, r)
 	reconcileAll(t, r)
 	if imageOf(t, c, "ann") != "worker:B" || *getSTS(t, c, "ann").Spec.Replicas != 1 {
@@ -400,60 +392,18 @@ func TestIdleFleetCompletesRollout(t *testing.T) {
 	if st := rolloutOf(t, c, "ann"); st.Reason != reasonGatePassed {
 		t.Fatalf("canary ann: %+v, want gate passed", st)
 	}
-	if n := *getSTS(t, c, "ann").Spec.Replicas; n != 1 {
-		t.Fatalf("canary ann: replicas %d after the gate, want 1 (the idle timer stops it, not the operator)", n)
+	// #262 review F4: the operator does not force 0 after a passed gate; the idle path (router /idle) stops it, so a
+	// job the router woke it for during the gate is never killed
+	if st := rolloutOf(t, c, "ann"); st.StartedForGate {
+		t.Fatalf("canary ann: %+v, startedForGate must be cleared after the gate passed", st)
+	}
+	if n := *getSTS(t, c, "ann").Spec.Replicas; n != 1 || !podExists(t, c, "ann") {
+		t.Fatalf("canary ann: replicas %d after the gate, want 1 (handed to the idle path, pod kept)", n)
 	}
 	for _, n := range []string{"bob", "cid"} {
 		if imageOf(t, c, n) != "worker:B" || *getSTS(t, c, n).Spec.Replicas != 0 {
 			t.Fatalf("%s: image %s replicas %d, want worker:B and still stopped", n, imageOf(t, c, n), *getSTS(t, c, n).Spec.Replicas)
 		}
-	}
-}
-
-// #262 review F3: a canary started from zero for the gate is stopped again when the gate fails. Its new pod
-// crash-loops or never gets ready, so the worker's idle timer would never stop it.
-func TestFailedCanaryStartedForGateIsStopped(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fail func(t *testing.T, c client.Client, now *time.Time)
-	}{
-		{"restart", func(t *testing.T, c client.Client, now *time.Time) {
-			fakeNewPod(t, c, "ann", *now, 2)
-		}},
-		{"timeout", func(t *testing.T, c client.Client, now *time.Time) {
-			fakeNewPod(t, c, "ann", *now, 0)
-			var p corev1.Pod
-			_ = c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "agent-ann-0"}, &p)
-			p.Status.Conditions[0].Status = corev1.ConditionFalse
-			_ = c.Status().Update(context.Background(), &p)
-			*now = now.Add(16 * time.Minute)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r, c, now := idleFleet(t)
-			reconcileAll(t, r)
-			reconcileAll(t, r)
-			if st := rolloutOf(t, c, "ann"); !st.StartedForGate || *getSTS(t, c, "ann").Spec.Replicas != 1 {
-				t.Fatalf("canary ann: %+v replicas %d, want started for the gate", st, *getSTS(t, c, "ann").Spec.Replicas)
-			}
-			tc.fail(t, c, now)
-			reconcileAll(t, r)
-			if st := rolloutOf(t, c, "ann"); st.Phase != RolloutFailed {
-				t.Fatalf("canary ann: %+v, want Failed", st)
-			}
-			if n := *getSTS(t, c, "ann").Spec.Replicas; n != 0 {
-				t.Fatalf("canary ann: replicas %d after the failed gate, want 0", n)
-			}
-			reconcileAll(t, r) // stays stopped: Failed is not pending, the router owns replicas again
-			if n := *getSTS(t, c, "ann").Spec.Replicas; n != 0 {
-				t.Fatalf("canary ann: replicas %d on the next reconcile, want 0", n)
-			}
-			for _, n := range []string{"bob", "cid"} {
-				if imageOf(t, c, n) != "worker:dev" || rolloutOf(t, c, n).Phase != RolloutHalted {
-					t.Fatalf("%s: %s %+v, want Halted on the old template", n, imageOf(t, c, n), rolloutOf(t, c, n))
-				}
-			}
-		})
 	}
 }
 
@@ -572,5 +522,156 @@ func TestMayMoveUsesCappedSlots(t *testing.T) {
 	}
 	if ok, _, reason := r.mayMove(&nopod[1], nopod, "ann", true, true); ok || !strings.HasPrefix(reason, reasonCanaryPaused) {
 		t.Fatalf("held canary: want CanaryPaused, got %v %s", ok, reason)
+	}
+}
+
+func podExists(t *testing.T, c client.Client, name string) bool {
+	t.Helper()
+	return !podGone(t, c, name)
+}
+
+// idleFleet: three scale-to-zero agents, stopped, on version A; the operator moves to version B.
+func idleFleet(t *testing.T) (*AgentReconciler, client.Client, *time.Time) {
+	t.Helper()
+	r, c, now := rolloutSetup(t)
+	for _, n := range []string{"ann", "bob", "cid"} {
+		var a v1.Agent
+		_ = c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: n}, &a)
+		a.Spec.ScaleToZero = nil
+		if err := c.Update(context.Background(), &a); err != nil {
+			t.Fatal(err)
+		}
+		s := getSTS(t, c, n)
+		s.Spec.Replicas = ptr.To[int32](0)
+		if err := c.Update(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "agent-" + n + "-0", Namespace: ns}})
+	}
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if st := rolloutOf(t, c, "ann"); !st.StartedForGate || *getSTS(t, c, "ann").Spec.Replicas != 1 || imageOf(t, c, "ann") != "worker:B" {
+		t.Fatalf("canary ann: %+v, want started for the gate on worker:B", st)
+	}
+	return r, c, now
+}
+
+// assertRolledBack: the failed canary is at 0 replicas on its old template, Failed with a reason, the rest Halted.
+func assertRolledBack(t *testing.T, r *AgentReconciler, c client.Client, why string) {
+	t.Helper()
+	st := rolloutOf(t, c, "ann")
+	if st.Phase != RolloutFailed || !strings.Contains(st.Reason, why) || !strings.Contains(st.Reason, "previous template") || st.StartedForGate {
+		t.Fatalf("canary ann: %+v, want Failed (%s), back on the previous template, mark cleared", st, why)
+	}
+	s := getSTS(t, c, "ann")
+	if *s.Spec.Replicas != 0 || imageOf(t, c, "ann") != "worker:dev" || templateVersionOf(s) == r.D.templateVersion() {
+		t.Fatalf("canary ann: replicas %d image %s, want 0 on the old template", *s.Spec.Replicas, imageOf(t, c, "ann"))
+	}
+	if _, ok := s.Annotations[previousTemplateAnnotation]; ok {
+		t.Fatal("the previous template annotation must be removed after the rollback")
+	}
+	for _, n := range []string{"bob", "cid"} {
+		if imageOf(t, c, n) != "worker:dev" || rolloutOf(t, c, n).Phase != RolloutHalted {
+			t.Fatalf("%s: %s %+v, want Halted on worker:dev", n, imageOf(t, c, n), rolloutOf(t, c, n))
+		}
+	}
+}
+
+// #262 review F3: a canary started from zero that crash-loops goes back to 0 on its old template.
+func TestCrashLoopCanaryStartedForGateRollsBack(t *testing.T) {
+	r, c, now := idleFleet(t)
+	fakeNewPod(t, c, "ann", *now, 3) // exits at start: crash loop, never idle
+	var p corev1.Pod
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "agent-ann-0"}, &p)
+	p.Status.Conditions[0].Status = corev1.ConditionFalse
+	_ = c.Status().Update(context.Background(), &p)
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	assertRolledBack(t, r, c, "exited 1")
+	*now = now.Add(time.Hour)
+	reconcileAll(t, r)
+	assertRolledBack(t, r, c, "exited 1")
+}
+
+// #262 review F3: a canary started from zero that stays Pending times out and goes back to 0 on its old template.
+func TestPendingCanaryStartedForGateRollsBack(t *testing.T) {
+	r, c, now := idleFleet(t)
+	fakeNewPod(t, c, "ann", *now, 0)
+	var p corev1.Pod
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "agent-ann-0"}, &p)
+	p.Status.Phase = corev1.PodPending
+	p.Status.Conditions[0].Status = corev1.ConditionFalse
+	_ = c.Status().Update(context.Background(), &p)
+	*now = now.Add(16 * time.Minute)
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	assertRolledBack(t, r, c, "not ready")
+}
+
+// #262 review F3: an operator restart mid-gate keeps startedForGate (status), so the failed canary is still stopped.
+func TestOperatorRestartMidGateStillStopsCanary(t *testing.T) {
+	r, c, now := idleFleet(t)
+	r2 := &AgentReconciler{Client: r.Client, Direct: r.Direct, D: r.D, Rollout: r.Rollout, Now: r.Now, Drains: &DrainSignals{}}
+	reconcileAll(t, r2) // the new operator, still mid-gate
+	if st := rolloutOf(t, c, "ann"); !st.StartedForGate || st.Phase != RolloutUpdating {
+		t.Fatalf("after restart: %+v, want Updating startedForGate", st)
+	}
+	fakeNewPod(t, c, "ann", *now, 2)
+	var p corev1.Pod
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "agent-ann-0"}, &p)
+	p.Status.Conditions[0].Status = corev1.ConditionFalse // crash loop: not ready
+	_ = c.Status().Update(context.Background(), &p)
+	reconcileAll(t, r2)
+	reconcileAll(t, r2)
+	assertRolledBack(t, r2, c, "exited 1")
+}
+
+// #262 review F3+F4: a canary the router woke for real work during the gate is drained, not killed, after a failed
+// gate: replicas stay 1 until its jobs ended, then 0.
+func TestFailedCanaryWithJobIsDrainedNotKilled(t *testing.T) {
+	r, c, now := idleFleet(t)
+	fakeNewPod(t, c, "ann", now.Add(-time.Minute), 0) // ready, running a job
+	r.Rollout.Gate = time.Hour
+	reconcileAll(t, r)
+	// the agent container restarts once but is ready again and still running its job
+	var p corev1.Pod
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "agent-ann-0"}, &p)
+	p.Status.ContainerStatuses[1].RestartCount = 1
+	_ = c.Status().Update(context.Background(), &p)
+	reconcileAll(t, r)
+	if st := rolloutOf(t, c, "ann"); st.Phase != RolloutFailed || !st.StartedForGate {
+		t.Fatalf("ann: %+v, want Failed, still marked until it is stopped", st)
+	}
+	if *getSTS(t, c, "ann").Spec.Replicas != 1 || !podExists(t, c, "ann") {
+		t.Fatal("a ready canary with a running job was stopped without a drain")
+	}
+	_ = c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "agent-ann-0"}, &p)
+	if _, marked := drainSince(&p); !marked {
+		t.Fatal("the canary pod was not marked for drain")
+	}
+	withRevision(t, c, "ann", "rev-old") // the StatefulSet controller saw the restored template
+	r.Drains.Mark(p.UID, *now)            // the job ended: the sidecar reported drained
+	reconcileAll(t, r)                    // the drain (#174) replaces the pod
+	reconcileAll(t, r)                    // no pod: back to 0
+	if st := rolloutOf(t, c, "ann"); st.StartedForGate || *getSTS(t, c, "ann").Spec.Replicas != 0 {
+		t.Fatalf("after the drain: %+v replicas %d, want 0 and mark cleared", st, *getSTS(t, c, "ann").Spec.Replicas)
+	}
+}
+
+// #262 review F4: a canary the router woke for real work during the gate keeps running after the gate passed.
+func TestPassedCanaryWithJobKeepsRunning(t *testing.T) {
+	r, c, now := idleFleet(t)
+	fakeNewPod(t, c, "ann", *now, 0) // woken for a job too
+	*now = now.Add(3 * time.Minute)
+	reconcileAll(t, r)
+	reconcileAll(t, r)
+	if st := rolloutOf(t, c, "ann"); st.Reason != reasonGatePassed || st.StartedForGate {
+		t.Fatalf("ann: %+v", st)
+	}
+	if *getSTS(t, c, "ann").Spec.Replicas != 1 || !podExists(t, c, "ann") {
+		t.Fatal("the passed canary was stopped while it may run a job")
+	}
+	if _, ok := getSTS(t, c, "ann").Annotations[previousTemplateAnnotation]; ok {
+		t.Fatal("previous template kept after a passed gate")
 	}
 }

@@ -266,9 +266,16 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, client.ObjectKeyFromObject(sts), sts); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("statefulset: %w", err)
 	}
-	// a stopped canary started for the gate (#262 review F1): remembered in status until the gate decides; a failed gate stops it (F3)
+	// a stopped canary started for the gate (#262 review F1): remembered in status until the gate passed, then stopped
+	// a stopped canary started for the gate (#262 review F1): remembered in status until it is back to its normal scale:
+	// handed back to the idle path when the gate passed, stopped again when it failed (#262 review F3)
 	prev := a.Status.Rollout
-	startedForGate := prev != nil && prev.Version == ver && prev.Phase == RolloutUpdating && prev.StartedForGate
+	failed := prev != nil && prev.Version == ver && prev.Phase == RolloutFailed
+	startedForGate := prev != nil && prev.Version == ver && (prev.Phase == RolloutUpdating || failed) && prev.StartedForGate
+	if failed { // the gate failed on this agent: it keeps (or goes back to) its previous template
+		hold, holdPhase, holdReason = true, RolloutFailed, prev.Reason
+	}
+	rsCanary := failed && prev.Canary
 	holdPaused, pauseAfter, err := r.pauseDrain(ctx, &a, sts)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -280,7 +287,17 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		current := sts.Spec.Replicas          // what the router or a previous reconcile set
 		wasPaused := sts.Annotations["agentdev/paused"] == "true"
 		if !hold { // a held agent keeps its old template (#176); pause, block and replicas below still apply
+			// the template before the move, so a failed gate can put the agent back on it (#262 review F3)
+			var prevTemplate []byte
+			if !creating && templateVersionOf(sts) != ver {
+				if prevTemplate, err = json.Marshal(sts.Spec.Template); err != nil {
+					return err
+				}
+			}
 			r.render(&a, sts, psecs...)
+			if prevTemplate != nil {
+				sts.Annotations[previousTemplateAnnotation] = string(prevTemplate)
+			}
 		} else if sts.Annotations == nil {
 			sts.Annotations = map[string]string{}
 		}
@@ -301,7 +318,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			sts.Spec.Replicas = current
 		}
 		// the canary of a new version runs once so the health gate can check it (#176); idle, it stops again
-		if isCanary && !a.Spec.Paused && !blocked && rolloutPending(&a, ver) {
+		if isCanary && !hold && !a.Spec.Paused && !blocked && rolloutPending(&a, ver) {
 			if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0 && !creating {
 				startedForGate = true
 			}
@@ -328,7 +345,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{}, fmt.Errorf("rollout: %w", err)
 	}
 	// rollout state (#176): held agents wait or are halted; moved ones go through the health gate
-	rs := &v1.RolloutStatus{Version: ver, Phase: holdPhase, Reason: holdReason}
+	rs := &v1.RolloutStatus{Version: ver, Phase: holdPhase, Reason: holdReason, Canary: rsCanary}
 	if hold {
 		if after == 0 || after > 30*time.Second {
 			after = 30 * time.Second
@@ -343,20 +360,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if isCanary && canaryHeld && phase == RolloutUpdating {
 			rs.Reason = reasonCanaryPaused + ": paused or blocked during the health gate; the rollout holds until it is resumed"
 		}
-		// a passed canary keeps running: the worker's idle timer stops it when no job runs, so a job the router gave
-		// it during the gate is not killed (#262 review F4). A failed new pod crash-loops or never gets ready, so the
-		// idle timer never runs: the operator stops a canary it started itself (#262 review F3).
-		switch {
-		case phase == RolloutUpdating && isCanary:
+		if phase == RolloutUpdating && isCanary {
 			rs.StartedForGate = startedForGate
-		case phase == RolloutFailed && startedForGate && !a.Spec.Paused && a.Spec.ScalesToZero():
-			if sts.Spec.Replicas != nil && *sts.Spec.Replicas > 0 {
-				patch := client.MergeFrom(sts.DeepCopy())
-				sts.Spec.Replicas = ptr.To[int32](0)
-				if err := r.Patch(ctx, sts, patch); err != nil {
-					return ctrl.Result{}, fmt.Errorf("stop the failed canary: %w", err)
-				}
-				l.Info("canary stopped: it was started for the health gate, which failed", "agent", a.Name, "version", ver)
+		}
+		// a passed gate hands a canary started for it back to the normal idle path (#262 review F4): the agent asks the
+		// router to stop it after IDLE_SECONDS without a job, so a job the router woke it for during the gate finishes.
+		if phase == RolloutCurrent {
+			if err := r.forgetPreviousTemplate(ctx, sts); err != nil {
+				return ctrl.Result{}, fmt.Errorf("previous template: %w", err)
 			}
 		}
 		if phase == RolloutFailed && (a.Status.Rollout == nil || a.Status.Rollout.Phase != RolloutFailed) {
@@ -364,6 +375,20 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		if wait > 0 && (after == 0 || wait < after) {
 			after = wait
+		}
+	}
+	// a failed gate (#262 review F3): back to the previous template, and a canary started for the gate back to 0
+	if rs.Phase == RolloutFailed {
+		restored, stopped, err := r.rollBack(ctx, &a, sts, startedForGate)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("roll back the failed agent: %w", err)
+		}
+		rs.StartedForGate = startedForGate && !stopped
+		if restored && !failed {
+			rs.Reason += "; the agent is back on its previous template"
+		}
+		if rs.StartedForGate && (after == 0 || after > 10*time.Second) {
+			after = 10 * time.Second
 		}
 	}
 	tc, tcErr := r.observeToolchain(ctx, &a)

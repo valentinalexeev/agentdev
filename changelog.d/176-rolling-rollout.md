@@ -11,7 +11,7 @@ pr: 262
 ## Summary
 
 Rolling agent rollout (#176). The agent pod template has a version (pod annotation `agentdev/version`, a hash of the
-operator settings). On a change the canary (`ROLLOUT_CANARY`, default the first agent by name; never a paused or blocked agent; a stopped scale-to-zero agent is started for the gate, stopped by the operator if the gate fails, and stopped by its idle timer after a passed gate; with none eligible the rollout holds with `NoCanary`; the canary is sticky during its gate, recorded in `status.rollout.canary`, and a pause or block mid-gate holds the rollout with `CanaryPaused`) moves first and must
+operator settings). On a change the canary (`ROLLOUT_CANARY`, default the first agent by name; never a paused or blocked agent; a stopped scale-to-zero agent is started for the gate, goes back to the idle path after a passed gate, and after a failed or timed-out gate returns to its previous template and 0 replicas, a running job drained first; with none eligible the rollout holds with `NoCanary`; the canary is sticky during its gate, recorded in `status.rollout.canary`, and a pause or block mid-gate holds the rollout with `CanaryPaused`) moves first and must
 stay ready without a container restart for `ROLLOUT_GATE_SECONDS` (120); then the others move, `ROLLOUT_MAX_UNAVAILABLE`
 (1, capped at the number of agents minus one) at a time, each drained first (#174). A failed gate stops the rollout and the other agents keep their old template.
 New Agent status `status.rollout` and printer column **Rollout** (additive). `scripts/rollout-wait.sh`; the playbook
