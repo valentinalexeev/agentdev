@@ -266,7 +266,6 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Get(ctx, client.ObjectKeyFromObject(sts), sts); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("statefulset: %w", err)
 	}
-	// a stopped canary started for the gate (#262 review F1): remembered in status until the gate passed, then stopped
 	// a stopped canary started for the gate (#262 review F1): remembered in status until it is back to its normal scale:
 	// handed back to the idle path when the gate passed, stopped again when it failed (#262 review F3)
 	prev := a.Status.Rollout
