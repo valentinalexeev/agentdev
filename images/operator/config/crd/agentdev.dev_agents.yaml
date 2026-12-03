@@ -26,6 +26,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.rollout.phase
+      name: Rollout
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -234,6 +237,14 @@ spec:
                 x-kubernetes-validations:
                 - message: spec.permission.autoMode needs mode auto
                   rule: '!has(self.autoMode) || (has(self.mode) && self.mode == ''auto'')'
+              project:
+                description: |-
+                  Project (#54) this agent belongs to, a Project in the same namespace. spec.repo must be one of its repos and
+                  spec.forge its forge; otherwise the operator ignores the project (condition ProjectValid=False). The project's
+                  guideAppend is added to the agent's harness guide.
+                maxLength: 50
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
               repo:
                 description: Repository the agent works on, owner/name.
                 pattern: ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$
@@ -425,6 +436,32 @@ spec:
                 description: Ready pods (0 or 1).
                 format: int32
                 type: integer
+              rollout:
+                description: Rollout of a new platform version to this agent (#176).
+                  Written by the operator only.
+                properties:
+                  canary:
+                    description: |-
+                      Canary: this agent is the canary of Version. Sticky while it is Updating, so an operator restart or a pause
+                      does not move the canary to another agent mid-gate.
+                    type: boolean
+                  phase:
+                    description: Current | Waiting | Updating | Failed | Halted
+                    type: string
+                  reason:
+                    description: Why, for Waiting, Failed and Halted.
+                    type: string
+                  startedForGate:
+                    description: |-
+                      StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate. Kept until the
+                      canary is back at its normal scale: a passed gate hands it to the idle path; a failed gate stops it again
+                      (drained first when it runs a job).
+                    type: boolean
+                  version:
+                    description: 'Version: short hash of the operator settings the
+                      agent''s template is rendered from.'
+                    type: string
+                type: object
               toolchain:
                 description: The toolchain init container's last report (#499); unset
                   without spec.toolchain.

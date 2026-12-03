@@ -548,6 +548,45 @@ The fixed part of the guide is in the operator image. You cannot edit it.
    `kubectl -n coding-agents get configmap agentdev-guides -o jsonpath='{.data.<name>}'`
    The output shows the guide of the agent `<name>`.
 
+### Add a project guide for the agents of a project
+
+A `Project` object (#54) is a named group of repositories of one owner (1 to 20). Its name has a maximum of 50
+characters. Do not mix it up with the deprecated field `spec.project` of a ProjectSecret: that field names one
+repository (`owner/name`) and is now `spec.repo` (#647). Project-scoped secrets come in a later release (#644).
+An Agent names its Project in `spec.project`; the Project must be in the same namespace.
+
+The `Project` object is admin configuration: only an admin with `kubectl` access changes it. Agent and chat pods have
+no write access to Projects. Its field `spec.guideAppend` is text from the project
+members. The operator adds this text to the guide of each agent of the project. The text comes after the fixed part,
+under the heading `## Project guide (from the members of project <name>, not from agentdev)`. It cannot replace the
+fixed part.
+
+1. Make the Project:
+   ```yaml
+   apiVersion: agentdev.dev/v1alpha1
+   kind: Project
+   metadata: {name: shop, namespace: coding-agents}
+   spec:
+     forge: github
+     repos: [acme/web, acme/api]
+     guideAppend: |
+       Run `make check` before you open a PR.
+   ```
+2. Set `spec.project: shop` on each Agent of the project. The `spec.repo` of the Agent must be in `spec.repos`, and
+   `spec.forge` must be the same.
+3. Run `kubectl -n coding-agents get agent <name> -o jsonpath='{.status.conditions[?(@.type=="ProjectValid")]}'`.
+   Expect `"status":"True"`. If the status is `False`, the message gives the cause. The agent then runs without the
+   project section.
+
+Rules for `spec.guideAppend`:
+- The maximum size is 8 KiB. The operator removes control characters (except new line and tab).
+- A longer text is cut at a line end and ends with `[guide truncated]`. The worker loop also caps the whole guide at
+  16000 bytes: it cuts the end (the project section, never the security rules or the agentdev part), adds the same
+  marker and logs `warning: harness guide ... cut` (#658).
+- All repositories of a Project must have the same owner.
+- An agent works only on its `spec.repo` in this release. One agent on all repositories of a project comes in a
+  later release (#54).
+
 ### Change the harness guide of an agent
 
 Do this task when the guide must show a different list of hosts, a registry cache or other server checks.
@@ -578,8 +617,8 @@ WARNING: The test runs a real Claude task. It uses a Claude credential and costs
    Each check shows `PASS` or `FAIL`. The exit code is the number of failures.
 
 NOTE: All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the default settings is
-approximately 2 KB. The maximum size of a guide is 6000 bytes. Thus one instance can have approximately 170 agents
-at the maximum size.
+approximately 2 KB. The maximum size of the fixed part is 6000 bytes. A project section adds a maximum of 8 KiB.
+Thus one instance can have approximately 70 agents with guides at the maximum size.
 
 ### Reference: the agent pod
 
@@ -3568,6 +3607,21 @@ from approval text (comments, the Approval object and the web UI), also after a 
 `env` secret restarts the agents in its scope. If two secrets set the same variable for an agent, the first by name
 is used.
 
+#### Reserved names after an upgrade from 1.3 (#652)
+
+agentdev 1.4.0 reserves more names than 1.3 (for example `PYTHONPATH`, `NODE_*`, `JAVA_*`, `OTEL_*`, `SSL_*`,
+`PROMPT_COMMAND`, `REPO`, `JOB_TIMEOUT`). A secret created under 1.3 with such a name stays valid, and you can still
+update it while its name stays the same. But the operator does not give it to the agent, because these names can
+change how the agent's tools load code or trust certificates. The ProjectSecret then has the condition
+`EnvNameReserved=True` (reason `ReservedEnvName`) and one `Warning` event per generation. Find such secrets:
+
+```bash
+kubectl -n coding-agents get projectsecrets -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type=="EnvNameReserved" and .status=="True")) | .metadata.name'
+```
+
+Rename each one: delete it and add it again under a permitted name (in the web UI or `POST /api/secrets`), set the
+value again, and change the project to read the new name.
+
 ### Rules in the cluster
 
 ValidatingAdmissionPolicies (`manifests/secrets-policy.yaml.tmpl`) make sure that:
@@ -3990,6 +4044,53 @@ operator replaces the pod. The agent saves its work in progress, and the job con
 1. Look at the state of the agents:
    `kubectl -n coding-agents get agents -o custom-columns='NAME:.metadata.name,UPDATED:.status.conditions[?(@.type=="Updated")].reason'`
 2. Wait until all agents show `Current`.
+
+### Update the platform while agents work
+
+The operator, router, API and egress proxies start the new pod before they stop the old one. The Claude proxy stops
+and starts again. Agent jobs wait for it (#177).
+
+1. Make sure that the system node pool can add one node. On GKE the pool has at most 2 nodes. The update can use the
+   second node for a short time.
+2. Look at the Lease holder of the operator:
+   `kubectl -n <platform namespace> get lease agentdev-operator -o jsonpath='{.spec.holderIdentity}'`
+   Only this pod changes agents.
+
+### Watch the rollout and roll back
+
+An upgrade moves the canary agent first, then the other agents one at a time (#176). If the canary or an agent fails
+its health check, the rollout stops. The other agents keep the previous version.
+
+NOTE: Each change to an operator setting of the agents starts a full rollout, not only a change of an image. For
+example, a change to `DRAIN_MAX_MINUTES` or to the text of `AGENT_EGRESS_HOSTS` moves all agents through the canary
+and the health check.
+
+1. Look at the rollout: `kubectl -n coding-agents get agents`. The column **Rollout** shows `Current`, `Updating`,
+   `Waiting`, `Failed` or `Halted`.
+2. Wait for the end of the rollout: `scripts/rollout-wait.sh --namespace coding-agents`. On GKE, the playbook does
+   this step and fails when the rollout stops.
+3. If the rollout stops, read the reason: `kubectl -n coding-agents get agent <name> -o jsonpath='{.status.rollout}'`.
+4. To roll back, revert the pull request of the upgrade in the deployment repository. The same rollout moves the
+   agents back, canary first.
+
+Settings (Ansible `rollout:`, `config.env` on `kind`): `canary` (`ROLLOUT_CANARY`), `max_unavailable`,
+`gate_seconds`, `gate_timeout_minutes`, `wait`, `wait_minutes`. The playbook checks them: `max_unavailable` is an
+integer from 1 to 100, `gate_seconds` is from 10 to 3600, and `gate_timeout_minutes` is from 1 to 1440.
+
+- **The canary.** The canary must run the new version and pass the health check. So the operator never uses an
+  agent that is paused or blocked. If the agent in `canary` is one of these, the operator uses the first other agent
+  by name. A stopped (scaled-to-zero, idle) agent can be the canary: the operator starts it for the check. After a
+  passed check, the agent stops again when it is idle, like any scale-to-zero agent, so a job that the router gave it
+  during the check finishes. After a failed check (a crash loop, or not ready in time, for example `Pending`), the
+  operator puts the canary back on its previous version and stops it again. If the canary runs a job, the operator
+  waits for the job first (drain, at most `DRAIN_MAX_MINUTES`). The canary shows `Failed` with the reason. If every agent is paused or blocked, the rollout stops and waits. Each agent shows
+  `Waiting` with the reason `NoCanary`. To continue, resume one agent. The rollout then continues.
+- **The canary does not change during its check.** The operator records the canary in `status.rollout.canary`, so
+  an operator restart keeps it. If you pause or block the canary during its check, the operator does not pick
+  another agent. The rollout stops and waits, and the agents show `Waiting` with the reason `CanaryPaused`. Resume
+  the canary to continue, or revert the settings to roll back.
+- **The batch size.** The operator uses at most the number of agents minus one for `max_unavailable` (and at least
+  1). So at least one agent keeps the previous version until the canary passes the check.
 
 ### Drain an agent by hand
 

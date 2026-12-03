@@ -211,7 +211,8 @@ kindnet, Argo CD, Flux, terminal, Claude Code, push notification (a message that
 not open, #347), Web Push, VAPID key pair, push service, subscription (of a browser to push notifications), device,
 field manager (the name that Kubernetes records for the writer of a field, #58), deployment repository,
 condition (a status entry of a Kubernetes object, for example `Ready`, #386), health check (of Flux or Argo CD),
-Kustomization (the Flux object that applies a directory of a Git repository).
+Kustomization (the Flux object that applies a directory of a Git repository), Lease (a Kubernetes lock object, #177), canary (the first agent of a
+rollout, #176).
 
 User interface labels are written in bold, exactly as the interface shows them, for example **Log in** on the
 authentik page. A label is not a word of the text, so a label does not break the word rules.

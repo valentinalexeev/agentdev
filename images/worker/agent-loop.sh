@@ -474,10 +474,22 @@ model_args() {
 # Read on every run, so a changed guide applies without a restart. It follows the security rules, which stay first and
 # win. Capped: it is in the context of every run. Missing or empty: the run has the security rules only.
 GUIDE_FILE="${GUIDE_FILE:-/etc/agentdev/guide/guide.md}"
-GUIDE_MAX_BYTES=8000
+GUIDE_MAX_BYTES=16000   # operator: fixed part max. 6000, project section (#54) max. 8 KiB plus its heading
+GUIDE_TRUNCATED='[guide truncated]'
 harness_guide() {
-  local g=""
-  [[ -f "${GUIDE_FILE}" && -r "${GUIDE_FILE}" ]] && g=$(head -c "${GUIDE_MAX_BYTES}" "${GUIDE_FILE}" 2>/dev/null)
+  local g="" size=0
+  if [[ -f "${GUIDE_FILE}" && -r "${GUIDE_FILE}" ]]; then
+    size=$(wc -c < "${GUIDE_FILE}" 2>/dev/null || echo 0)
+    g=$(head -c "${GUIDE_MAX_BYTES}" "${GUIDE_FILE}" 2>/dev/null)
+  fi
+  # #658: over the cap, cut at a line end with room for a visible marker. The operator's fixed part comes first and
+  # is far below the cap, so the end that is cut is the project section (#54); the security rules are not in this file.
+  if (( size > GUIDE_MAX_BYTES )); then
+    g=$(head -c "$(( GUIDE_MAX_BYTES - ${#GUIDE_TRUNCATED} - 2 ))" "${GUIDE_FILE}" 2>/dev/null)
+    [[ "${g}" == *$'\n'* ]] && g="${g%$'\n'*}"
+    g="${g}"$'\n'"${GUIDE_TRUNCATED}"
+    log "warning: harness guide ${GUIDE_FILE} has ${size} bytes, cut to ${GUIDE_MAX_BYTES} (the end of the project section is lost)" >&2
+  fi
   # what only the loop knows: its own limits and the tools it gives Claude
   printf '%s' "${g}"
   [[ -n "${g}" ]] && printf '\n- This run: at most %s turns. Allowed tools: %s.%s\n' "${MAX_TURNS}" "${CLAUDE_TOOLS}" \
@@ -817,8 +829,24 @@ not_retried() {
   return 0
 }
 
+# Claude proxy restarts (#177): the proxy is one pod and is replaced on a platform update. Before a run the loop waits
+# until it answers (at most CLAUDE_PROXY_WAIT seconds, default 60); a run that failed because the proxy was not
+# reachable is resumed once (same session, #175) after the proxy is back, instead of failing the job.
+CLAUDE_PROXY_WAIT="${CLAUDE_PROXY_WAIT:-60}"
+[[ "${CLAUDE_PROXY_WAIT}" =~ ^[0-9]{1,4}$ ]] || CLAUDE_PROXY_WAIT=60
+wait_claude_proxy() {
+  [[ -n "${ANTHROPIC_BASE_URL:-}" ]] || return 0
+  local i
+  for (( i = 0; i < CLAUDE_PROXY_WAIT; i += 2 )); do
+    curl -fsS -m 2 "${ANTHROPIC_BASE_URL%/}/healthz" >/dev/null 2>&1 && return 0
+    (( i == 0 )) && log "Claude proxy not reachable: waiting up to ${CLAUDE_PROXY_WAIT}s"
+    sleep 2
+  done
+  log "Claude proxy still not reachable after ${CLAUDE_PROXY_WAIT}s"; return 1
+}
 run_claude() {  # run_claude <dir> <prompt>  -> prints result text, returns claude's exit code (75: rate limited)
   local dir=$1 prompt=$2 sess=() sf="" sid=""
+  wait_claude_proxy || true   # the run itself fails and is retried with backoff if the proxy stays down
   if [[ -n "${JOB:-}" ]]; then
     sf="${STATE}/jobs/${JOB}.session"
     [[ -r "${sf}" ]] && read -r sid < "${sf}"
@@ -833,10 +861,17 @@ run_claude() {  # run_claude <dir> <prompt>  -> prints result text, returns clau
     fi
     sid=$(new_session_id) && echo "${sid}" > "${sf}" && sess=(--session-id "${sid}")
   fi
-  local o r=0
-  o=$(run_claude_once "${dir}" "${prompt}" "${sess[@]}") || r=$?
-  if (( r == 76 )); then cost_resume "${dir}" "${sid}"; return; fi
-  printf '%s' "${o}"; return ${r}
+  local out rc=0
+  out=$(run_claude_once "${dir}" "${prompt}" "${sess[@]}") || rc=$?
+  # #177: the run failed while the proxy is down (a platform update replaces it): resume the same session once when it
+  # is back. Decided by the loop's own probe of the proxy, never by text from the run (the model can print anything).
+  if (( rc != 0 && rc != 75 )) && [[ -n "${sid}" && -n "${ANTHROPIC_BASE_URL:-}" ]] &&
+     ! curl -fsS -m 2 "${ANTHROPIC_BASE_URL%/}/healthz" >/dev/null 2>&1 && wait_claude_proxy; then
+    log "Claude run lost the proxy: resuming the session"
+    rc=0; out=$(run_claude_once "${dir}" "${RESUME_PROMPT}" --resume "${sid}") || rc=$?
+  fi
+  if (( rc == 76 )); then cost_resume "${dir}" "${sid}"; return; fi
+  printf '%s' "${out}"; return ${rc}
 }
 # cost_resume <dir> <session id>: #310, exit 76 = the job hit the soft cost limit and a person allowed one more step.
 # Resume the same session (#175) while each step is allowed; without a session, or after COST_RESUME_MAX steps, the job

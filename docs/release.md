@@ -92,6 +92,15 @@ Branches, tags and forward merges follow [ADR 0004](adr/0004-branching-and-relea
    Check the section and complete its `### Upgrade` part with numbered steps for an operator: what to do, whether it breaks, and
    whether images and manifests must move together (#315). A pre-release tag (`X.Y.Z-rc.N`) gets its own section with
    the same parts, so that the deployment repository can quote the steps from one place.
+   To add fragments merged after a draft RC section was written (the RC PR is still open), run
+   `scripts/changelog.sh release --amend X.Y.Z-rc.N [YYYY-MM-DD]`: the new entries go into the existing section, its
+   hand-written text and `### Upgrade` steps stay, and no other section moves (#563). Without a date the section keeps
+   its date; with a date the section gets the new date. The next RC (`rc.N+1`) gets its own
+   section as usual. The final `X.Y.Z` release replaces every `X.Y.Z-rc.N` section with one section, as 1.2.0 and
+   1.3.0 did: entries from all RCs and the new fragments under one set of `###` parts, and the RC `### Upgrade` steps
+   under one `### Upgrade`, labelled by RC. The hand-written intro of each RC is kept in the new intro, labelled by
+   RC, so nothing is lost. Then rewrite the intro and `### Upgrade` as steps from the previous
+   release and add `### Upgrade from a X.Y.Z release candidate`.
    `scripts/upgrade-notes.sh <from> <to>` prints only these `### Upgrade` parts for the versions in (from, to]. It
    reads `CHANGELOG.md` at tag `v<to>` of the agentdev repository that holds the script. It works from a
    deployment repository too. `--repo <path or URL>` selects another agentdev clone. Before the tag exists, set `CHANGELOG_REF=chore/release-X.Y.Z`. Use its

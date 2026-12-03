@@ -97,6 +97,13 @@ type AgentSpec struct {
 	// Paused: no pod, state kept (day-2 pause/resume, #4). Unlike agentdev/blocked it is the owner's desired state.
 	// +optional
 	Paused bool `json:"paused,omitempty"`
+	// Project (#54) this agent belongs to, a Project in the same namespace. spec.repo must be one of its repos and
+	// spec.forge its forge; otherwise the operator ignores the project (condition ProjectValid=False). The project's
+	// guideAppend is added to the agent's harness guide.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=50
+	Project string `json:"project,omitempty"`
 }
 
 // AgentDiagnostics turns on extra records of the agent's jobs (#588). Default off: no extra load.
@@ -294,6 +301,28 @@ type AgentStatus struct {
 	// The toolchain init container's last report (#499); unset without spec.toolchain.
 	// +optional
 	Toolchain *AgentToolchainStatus `json:"toolchain,omitempty"`
+	// Rollout of a new platform version to this agent (#176). Written by the operator only.
+	// +optional
+	Rollout *RolloutStatus `json:"rollout,omitempty"`
+}
+
+// RolloutStatus is where this agent is in the rollout of the operator's current agent template (#176).
+type RolloutStatus struct {
+	// Version: short hash of the operator settings the agent's template is rendered from.
+	Version string `json:"version,omitempty"`
+	// Current | Waiting | Updating | Failed | Halted
+	Phase string `json:"phase,omitempty"`
+	// Why, for Waiting, Failed and Halted.
+	Reason string `json:"reason,omitempty"`
+	// Canary: this agent is the canary of Version. Sticky while it is Updating, so an operator restart or a pause
+	// does not move the canary to another agent mid-gate.
+	// +optional
+	Canary bool `json:"canary,omitempty"`
+	// StartedForGate: the operator started this stopped (scaled-to-zero) canary for the health gate. Kept until the
+	// canary is back at its normal scale: a passed gate hands it to the idle path; a failed gate stops it again
+	// (drained first when it runs a job).
+	// +optional
+	StartedForGate bool `json:"startedForGate,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -302,6 +331,7 @@ type AgentStatus struct {
 // +kubebuilder:printcolumn:name="Repo",type=string,JSONPath=`.spec.repo`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Rollout",type=string,JSONPath=`.status.rollout.phase`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // Name becomes agent-<name> (StatefulSet, Service) and state-agent-<name>-0 (PVC): keep it a short DNS label.
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="agent name must be at most 40 characters"

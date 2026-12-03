@@ -43,7 +43,7 @@
       vars:
         op_env: >-
           {{ (docs.gke | selectattr('kind', 'equalto', 'Deployment') | selectattr('metadata.name', 'equalto', 'agentdev-operator')
-             | first).spec.template.spec.containers[0].env | items2dict(key_name='name', value_name='value') }}
+             | first).spec.template.spec.containers[0].env | selectattr('value', 'defined') | items2dict(key_name='name', value_name='value') }}
       ansible.builtin.assert:
         that:
           - docs.gke | selectattr('kind', 'equalto', 'Secret') | list | length == 0
@@ -61,8 +61,8 @@
           - docs.gke | selectattr('kind', 'equalto', 'Executor') | map(attribute='metadata.name') | list == ['tf-prod']
           # the CRD refuses an empty path, so an executor without executors[].path has no path key
           - docs.gke | selectattr('kind', 'equalto', 'Executor') | map(attribute='spec') | selectattr('path', 'defined') | list | length == 0
-          # 8 of the operator (#204 SSHTarget) + NotificationChannel (role api)
-          - docs.gke | selectattr('kind', 'equalto', 'CustomResourceDefinition') | list | length == 9
+          # 9 of the operator (#204 SSHTarget, #54 Project) + NotificationChannel (role api)
+          - docs.gke | selectattr('kind', 'equalto', 'CustomResourceDefinition') | list | length == 10
           - docs.gke | selectattr('kind', 'equalto', 'Deployment') | selectattr('metadata.name', 'equalto', 'step-ca') | list | length == 1
           # #447: platform, authentik (helm template), API, UI, NotificationChannel and the database Job
           - docs.gke | selectattr('kind', 'equalto', 'StatefulSet') | map(attribute='metadata.name') | list == ['platform-db']
@@ -353,7 +353,7 @@
         op_env: >-
           {{ dict(cases.keys() | map('extract', docs) | map('selectattr', 'kind', 'equalto', 'Deployment')
              | map('selectattr', 'metadata.name', 'equalto', 'agentdev-operator') | map('first')
-             | map(attribute='spec.template.spec.containers') | map('first') | map(attribute='env')
+             | map(attribute='spec.template.spec.containers') | map('first') | map(attribute='env') | map('selectattr', 'value', 'defined')
              | map('items2dict', key_name='name', value_name='value') | zip(cases.keys()) | map('reverse')) }}
       ansible.builtin.assert:
         that:

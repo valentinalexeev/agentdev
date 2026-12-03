@@ -1,0 +1,15 @@
+---
+# tests/rollout_check.yml: one bad rollout value stops the run with the rollout message.
+- name: Refused rollout value {{ bad }}
+  block:
+    - name: Run the check with {{ bad }}
+      ansible.builtin.include_tasks: ../../tasks/rollout_check.yml
+      vars: {rollout_check: "{{ {'grace_seconds': 300} | combine(bad) }}"}
+    - name: Not reached
+      ansible.builtin.fail: {msg: "the check accepted {{ bad }}"}
+  rescue:
+    - name: The check stopped the run with the rollout message
+      ansible.builtin.assert:
+        that: "'max_unavailable is an integer 1..100' in ansible_failed_result.msg"
+        fail_msg: "unexpected failure: {{ ansible_failed_result.msg }}"
+        quiet: true
