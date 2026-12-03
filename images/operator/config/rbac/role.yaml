@@ -221,6 +221,7 @@ rules:
   - agentdev.dev
   resources:
   - executors
+  - projects
   - projectsecrets
   - sshtargets
   verbs:

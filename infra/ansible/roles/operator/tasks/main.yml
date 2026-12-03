@@ -36,7 +36,7 @@
   changed_when: "'already present on all nodes' not in (operator_load.stdout ~ operator_load.stderr)"
   when: operator_kind_cluster | length > 0
 
-- name: "CRDs agents, securityevents, approvals, executors, executorruns, sshtargets, projectsecrets, mcpprojects (agentdev.dev)"
+- name: "CRDs agents, securityevents, approvals, executors, executorruns, sshtargets, projectsecrets, mcpprojects, projects (agentdev.dev)"
   kubernetes.core.k8s:
     context: "{{ operator_context }}"
     src: "{{ repo_root }}/images/operator/config/crd/{{ item }}"

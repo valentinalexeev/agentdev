@@ -548,6 +548,42 @@ The fixed part of the guide is in the operator image. You cannot edit it.
    `kubectl -n coding-agents get configmap agentdev-guides -o jsonpath='{.data.<name>}'`
    The output shows the guide of the agent `<name>`.
 
+### Add a project guide for the agents of a project
+
+A `Project` object (#54) is a named group of repositories of one owner (1 to 20). Its name has a maximum of 50
+characters. Do not mix it up with the deprecated field `spec.project` of a ProjectSecret: that field names one
+repository (`owner/name`) and is now `spec.repo` (#647). Project-scoped secrets come in a later release (#644).
+An Agent names its Project in `spec.project`; the Project must be in the same namespace.
+
+The `Project` object is admin configuration: only an admin with `kubectl` access changes it. Agent and chat pods have
+no write access to Projects. Its field `spec.guideAppend` is text from the project
+members. The operator adds this text to the guide of each agent of the project. The text comes after the fixed part,
+under the heading `## Project guide (from the members of project <name>, not from agentdev)`. It cannot replace the
+fixed part.
+
+1. Make the Project:
+   ```yaml
+   apiVersion: agentdev.dev/v1alpha1
+   kind: Project
+   metadata: {name: shop, namespace: coding-agents}
+   spec:
+     forge: github
+     repos: [acme/web, acme/api]
+     guideAppend: |
+       Run `make check` before you open a PR.
+   ```
+2. Set `spec.project: shop` on each Agent of the project. The `spec.repo` of the Agent must be in `spec.repos`, and
+   `spec.forge` must be the same.
+3. Run `kubectl -n coding-agents get agent <name> -o jsonpath='{.status.conditions[?(@.type=="ProjectValid")]}'`.
+   Expect `"status":"True"`. If the status is `False`, the message gives the cause. The agent then runs without the
+   project section.
+
+Rules for `spec.guideAppend`:
+- The maximum size is 8 KiB. The operator removes control characters (except new line and tab).
+- All repositories of a Project must have the same owner.
+- An agent works only on its `spec.repo` in this release. One agent on all repositories of a project comes in a
+  later release (#54).
+
 ### Change the harness guide of an agent
 
 Do this task when the guide must show a different list of hosts, a registry cache or other server checks.
@@ -578,8 +614,8 @@ WARNING: The test runs a real Claude task. It uses a Claude credential and costs
    Each check shows `PASS` or `FAIL`. The exit code is the number of failures.
 
 NOTE: All guides are in one ConfigMap. A ConfigMap can contain 1 MiB. A guide with the default settings is
-approximately 2 KB. The maximum size of a guide is 6000 bytes. Thus one instance can have approximately 170 agents
-at the maximum size.
+approximately 2 KB. The maximum size of the fixed part is 6000 bytes. A project section adds a maximum of 8 KiB.
+Thus one instance can have approximately 70 agents with guides at the maximum size.
 
 ### Reference: the agent pod
 
@@ -3567,6 +3603,21 @@ database. You must set `spec.env.riskAccepted: true`. Names such as `ANTHROPIC_*
 from approval text (comments, the Approval object and the web UI), also after a rotation. A new or changed
 `env` secret restarts the agents in its scope. If two secrets set the same variable for an agent, the first by name
 is used.
+
+#### Reserved names after an upgrade from 1.3 (#652)
+
+agentdev 1.4.0 reserves more names than 1.3 (for example `PYTHONPATH`, `NODE_*`, `JAVA_*`, `OTEL_*`, `SSL_*`,
+`PROMPT_COMMAND`, `REPO`, `JOB_TIMEOUT`). A secret created under 1.3 with such a name stays valid, and you can still
+update it while its name stays the same. But the operator does not give it to the agent, because these names can
+change how the agent's tools load code or trust certificates. The ProjectSecret then has the condition
+`EnvNameReserved=True` (reason `ReservedEnvName`) and one `Warning` event per generation. Find such secrets:
+
+```bash
+kubectl -n coding-agents get projectsecrets -o json | jq -r '.items[] | select(any(.status.conditions[]?; .type=="EnvNameReserved" and .status=="True")) | .metadata.name'
+```
+
+Rename each one: delete it and add it again under a permitted name (in the web UI or `POST /api/secrets`), set the
+value again, and change the project to read the new name.
 
 ### Rules in the cluster
 
