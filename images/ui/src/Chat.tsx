@@ -14,13 +14,16 @@
 // - A person with read access sees the transcript and the live session, but has no composer and no decision buttons.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  answerPermission, changeSessionSettings, createDraftIssue, endSession, listSessions, multiplierOf, sendMessage, startSession, Unauthorized,
+  answerPermission, changeSessionSettings, createDraftIssue, endSession, listSessions, multiplierOf, removeEndedSessions, removeSession,
+  sendMessage, startSession, Unauthorized,
   type ChatEvent, type ChatOptions, type ChatSession,
 } from './api'
 import { ago, kTokens, short } from './format'
 import { Markdown } from './Markdown.tsx'
 import { openStream } from './stream'
 import { useData } from './useData'
+import { filterSessions, removable, SESSION_FILTERS, type SessionFilter } from './chatlist'
+import { useStoredChoice } from './stored'
 import { AgentTag, Empty, Icon, PersonTag, Untrusted } from './ui'
 
 const LIST_MS = 15000
@@ -49,6 +52,8 @@ export function ChatPage({ token, onExpired, sid, agent: wantAgent = '', context
   const [reload, setReload] = useState(0)
   const [options, setOptions] = useState<ChatOptions>({ models: [], efforts: [] })
   const fail = useCallback((e: Error) => (e instanceof Unauthorized ? onExpired() : setError(e.message)), [onExpired])
+  const [filter, setFilter] = useStoredChoice<SessionFilter>('agd-chat-filter', SESSION_FILTERS, 'all')
+  const [confirmClear, setConfirmClear] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -60,7 +65,9 @@ export function ChatPage({ token, onExpired, sid, agent: wantAgent = '', context
     return () => { alive = false; clearInterval(t) }
   }, [token, fail, reload])
 
-  const shown = (list ?? []).filter((s) => d.inScopeRepo(s.repo))
+  const inScope = (list ?? []).filter((s) => d.inScopeRepo(s.repo))
+  const clearable = removable(inScope)
+  const shown = filterSessions(inScope, filter)
     .sort((a, b) => Number(live(b)) - Number(live(a)) || b.startedAt.localeCompare(a.startedAt))
   const sel = shown.find((s) => s.id === sid) ?? (list ?? []).find((s) => s.id === sid)
   const open = (id: string) => { setCreating(false); setListOpen(false); go(`#chat?s=${encodeURIComponent(id)}`) }
@@ -70,6 +77,15 @@ export function ChatPage({ token, onExpired, sid, agent: wantAgent = '', context
       <div className="agd-chat-list">
         <div className="agd-chat-list-head">
           <button className="agd-btn agd-btn-primary" type="button" onClick={() => { setCreating(true); setListOpen(false) }}><Icon name="plus" />New session</button>
+          <select aria-label="Show sessions" value={filter} onChange={(e) => setFilter(e.target.value as SessionFilter)}>
+            <option value="all">All</option><option value="live">Live</option><option value="ended">Ended</option>
+          </select>
+          {clearable.length > 0 && (confirmClear
+            ? <><button className="agd-btn" type="button" onClick={() => setConfirmClear(false)}>Back</button>
+              <button className="agd-btn agd-btn-danger" type="button"
+                onClick={() => removeEndedSessions(token).then(() => { setConfirmClear(false); setReload((n) => n + 1) }).catch(fail)}>
+                Remove your ended sessions</button></>
+            : <button className="agd-btn" type="button" onClick={() => setConfirmClear(true)}>Clear ended</button>)}
         </div>
         {error && <p className="agd-error" role="alert" style={{ padding: '0 12px' }}>{error}</p>}
         <ul aria-label="Sessions">
@@ -90,7 +106,8 @@ export function ChatPage({ token, onExpired, sid, agent: wantAgent = '', context
         ? <NewSession token={token} onExpired={onExpired} options={options} agent={wantAgent} context={wantContext} onList={() => setListOpen(true)}
           onStarted={(s) => { setList((l) => [s, ...(l ?? [])]); open(s.id) }} onCancel={() => { setCreating(false); if (!sid) setListOpen(true) }} />
         : sel
-          ? <Thread key={sel.id} token={token} onExpired={onExpired} options={options} initial={sel} onList={() => setListOpen(true)} onEnded={() => setReload((n) => n + 1)} />
+          ? <Thread key={sel.id} token={token} onExpired={onExpired} options={options} initial={sel} onList={() => setListOpen(true)} onEnded={() => setReload((n) => n + 1)}
+            onRemoved={() => { setReload((n) => n + 1); go('#chat') }} />
           : <section className="agd-thread" aria-label="No session selected">
             <div className="agd-thread-body">
               <Empty title={sid ? 'No such session' : 'No session selected'}>
@@ -162,8 +179,8 @@ function NewSession({ token, onExpired, options, agent, context, onStarted, onCa
 
 type StreamState = 'connecting' | 'live' | 'retry'
 
-function Thread({ token, onExpired, options, initial, onList, onEnded }: {
-  token: string; onExpired: () => void; options: ChatOptions; initial: ChatSession; onList: () => void; onEnded: () => void
+function Thread({ token, onExpired, options, initial, onList, onEnded, onRemoved }: {
+  token: string; onExpired: () => void; options: ChatOptions; initial: ChatSession; onList: () => void; onEnded: () => void; onRemoved: () => void
 }) {
   const d = useData()
   const [s, setS] = useState(initial)
@@ -250,6 +267,11 @@ function Thread({ token, onExpired, options, initial, onList, onEnded }: {
               <button className="agd-btn agd-btn-danger" type="button" disabled={busy}
                 onClick={async () => { if (await act(() => endSession(token, s.id))) { setConfirmEnd(false); onEnded() } }}>End for everyone</button></>
             : <button className="agd-btn" type="button" onClick={() => setConfirmEnd(true)}>End</button>)}
+          {!live(s) && s.canRemove && (confirmEnd
+            ? <><button className="agd-btn" type="button" onClick={() => setConfirmEnd(false)}>Back</button>
+              <button className="agd-btn agd-btn-danger" type="button" disabled={busy}
+                onClick={async () => { if (await act(() => removeSession(token, s.id))) onRemoved() }}>Remove from the list</button></>
+            : <button className="agd-btn" type="button" onClick={() => setConfirmEnd(true)}>Remove</button>)}
         </div>
       </div>
       <div className="agd-thread-body" ref={body} onScroll={onScroll} role="log" aria-label="Transcript" aria-live="polite">
@@ -260,7 +282,7 @@ function Thread({ token, onExpired, options, initial, onList, onEnded }: {
       {notice && <p className="agd-error" role="alert" style={{ margin: '0 var(--space-5)' }}>{notice}</p>}
       {!live(s)
         ? <div className="agd-composer"><p className="agd-composer-note" style={{ marginTop: 0, fontSize: 14 }}>
-          This session ended{s.endedReason ? ` (${s.endedReason})` : ''}. The transcript is read-only and stays for 30 days.
+          This session ended{s.endedReason ? ` (${s.endedReason})` : ''}. The transcript is read-only. Remove hides it from the list; the transcript is kept for the audit until the retention ends.
           {canWrite(s) ? ' You can still create an issue from a draft.' : ''}</p></div>
         : !canWrite(s)
           ? <div className="agd-composer"><p className="agd-composer-note" style={{ marginTop: 0, fontSize: 14 }}>

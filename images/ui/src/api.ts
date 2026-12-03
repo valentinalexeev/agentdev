@@ -336,6 +336,7 @@ export interface ChatSession {
   endedReason?: string
   lastSeq: number
   access: 'read' | 'write' | 'admin' | 'none'
+  canRemove?: boolean // #568: ended, and the caller started it or is an admin
   viewers: string[]
   state?: {
     tokens?: { input: number; output: number }; idleEndsAt?: string | null; pendingPermissions?: string[]
@@ -387,6 +388,16 @@ export async function changeSessionSettings(token: string, id: string, s: { mode
 
 export async function endSession(token: string, id: string): Promise<void> {
   await call(token, 'DELETE', `/api/sessions/${encodeURIComponent(id)}`)
+}
+
+// #568: remove an ended session from the list (the starter or an admin)
+export async function removeSession(token: string, id: string): Promise<void> {
+  await call(token, 'POST', `/api/sessions/${encodeURIComponent(id)}/remove`)
+}
+
+// #568: remove the caller's ended sessions; all (admins only): every ended session
+export async function removeEndedSessions(token: string, all = false): Promise<number> {
+  return ((await (await call(token, 'POST', '/api/sessions/remove-ended', all ? { all } : {})).json()) as { removed: number }).removed
 }
 
 export async function sendMessage(token: string, id: string, text: string): Promise<void> {

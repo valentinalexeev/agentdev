@@ -27,6 +27,9 @@ type chatSession struct {
 	EndedAt     *time.Time `json:"endedAt,omitempty"`
 	EndedReason string     `json:"endedReason,omitempty"`
 	LastSeq     int64      `json:"lastSeq"`
+	// RemovedAt (#568): a person removed the ended session from the console list. The row and its transcript stay
+	// (append-only, audit) until chat_prune(); the API treats a removed session as not found.
+	RemovedAt *time.Time `json:"-"`
 	// Model and Effort (#570): the start values, passed to the session Job only (not stored; the session server's state
 	// and its "settings" events have the values in use)
 	Model  string `json:"-"`
@@ -52,6 +55,9 @@ type chatStore interface {
 	GetSession(ctx context.Context, id string) (*chatSession, error)
 	ListSessions(ctx context.Context, since time.Time) ([]chatSession, error)
 	EndSession(ctx context.Context, id, reason string, at time.Time) error
+	// RemoveSessions (#568) marks ended, not yet removed sessions of ids as removed; it gives the number it marked.
+	// A live session is never marked (idempotent: a second call marks nothing).
+	RemoveSessions(ctx context.Context, ids []string, by string, at time.Time) (int64, error)
 	// AppendEvents stores events (duplicates of session+seq>0 are ignored) and raises last_seq to upTo, also over
 	// events that were dropped, so they are not read again.
 	AppendEvents(ctx context.Context, session string, evs []chatEvent, upTo int64) error
@@ -101,7 +107,7 @@ func (m *memChat) ListSessions(_ context.Context, since time.Time) ([]chatSessio
 	defer m.mu.Unlock()
 	out := []chatSession{}
 	for _, s := range m.sessions {
-		if !s.StartedAt.Before(since) {
+		if !s.StartedAt.Before(since) && s.RemovedAt == nil {
 			out = append(out, *s)
 		}
 	}
@@ -120,6 +126,20 @@ func (m *memChat) EndSession(_ context.Context, id, reason string, at time.Time)
 		s.EndedAt, s.EndedReason = &at, reason
 	}
 	return nil
+}
+
+func (m *memChat) RemoveSessions(_ context.Context, ids []string, _ string, at time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for _, id := range ids {
+		if s, ok := m.sessions[id]; ok && s.EndedAt != nil && s.RemovedAt == nil {
+			t := at
+			s.RemovedAt = &t
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (m *memChat) AppendEvents(_ context.Context, session string, evs []chatEvent, upTo int64) error {
@@ -193,11 +213,11 @@ func (s *pgStore) CreateSession(ctx context.Context, c chatSession) error {
 	return err
 }
 
-const chatSessionCols = `id, agent, repo, forge, started_by, started_at, ended_at, ended_reason, last_seq`
+const chatSessionCols = `id, agent, repo, forge, started_by, started_at, ended_at, ended_reason, last_seq, removed_at`
 
 func scanChatSession(row pgx.Row) (*chatSession, error) {
 	var c chatSession
-	if err := row.Scan(&c.ID, &c.Agent, &c.Repo, &c.Forge, &c.StartedBy, &c.StartedAt, &c.EndedAt, &c.EndedReason, &c.LastSeq); err != nil {
+	if err := row.Scan(&c.ID, &c.Agent, &c.Repo, &c.Forge, &c.StartedBy, &c.StartedAt, &c.EndedAt, &c.EndedReason, &c.LastSeq, &c.RemovedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errChatNotFound
 		}
@@ -211,7 +231,7 @@ func (s *pgStore) GetSession(ctx context.Context, id string) (*chatSession, erro
 }
 
 func (s *pgStore) ListSessions(ctx context.Context, since time.Time) ([]chatSession, error) {
-	rows, err := s.db.Query(ctx, `SELECT `+chatSessionCols+` FROM chat_sessions WHERE started_at >= $1 ORDER BY started_at DESC LIMIT 1000`, since)
+	rows, err := s.db.Query(ctx, `SELECT `+chatSessionCols+` FROM chat_sessions WHERE started_at >= $1 AND removed_at IS NULL ORDER BY started_at DESC LIMIT 1000`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +250,18 @@ func (s *pgStore) ListSessions(ctx context.Context, since time.Time) ([]chatSess
 func (s *pgStore) EndSession(ctx context.Context, id, reason string, at time.Time) error {
 	_, err := s.db.Exec(ctx, `UPDATE chat_sessions SET ended_at = $2, ended_reason = $3 WHERE id = $1 AND ended_at IS NULL`, id, at, reason)
 	return err
+}
+
+func (s *pgStore) RemoveSessions(ctx context.Context, ids []string, by string, at time.Time) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	t, err := s.db.Exec(ctx, `UPDATE chat_sessions SET removed_at = $3, removed_by = $2
+		WHERE id = ANY($1) AND ended_at IS NOT NULL AND removed_at IS NULL`, ids, by, at)
+	if err != nil {
+		return 0, err
+	}
+	return t.RowsAffected(), nil
 }
 
 func (s *pgStore) AppendEvents(ctx context.Context, session string, evs []chatEvent, upTo int64) error {

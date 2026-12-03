@@ -3966,6 +3966,8 @@ not changed. A session can start only after the operator has made the agent's St
 | `retention_days` | `CHAT_RETENTION_DAYS` | 30 | The API deletes transcripts that are older. |
 | `max_sessions` | `CHAT_MAX_SESSIONS` | 0 (no limit) | Maximum sessions that run at the same time. |
 | `max_sessions_per_user` | `CHAT_MAX_SESSIONS_PER_USER` | 0 (no limit) | Maximum sessions of one person. |
+| `start_timeout_minutes` | `CHAT_START_TIMEOUT_SECONDS` | 5 | A session whose pod is not ready after this time ends with the reason `start-failed` (#568). |
+| `reap_grace_minutes` | `CHAT_REAP_GRACE_SECONDS` | 2 | The API deletes the Job and the pod of an ended session after this time (#568). |
 | | `CHAT_MAX_SECONDS` | 28800 | Maximum time of one session. |
 
 Optional secret, on Gitea: `agentdev-chat-issue-token` (site admin, `write:issue`, used with `Sudo`, so the issue
@@ -3973,6 +3975,36 @@ author is the person). Since #424 there is no clone token: the Secret Manager en
 not read any more (you can delete it), and the playbook removes the Secret `agentdev-chat-clone`.
 
 Every start, message, permission answer, end, issue and label write is an entry in the audit log (`GET /api/audit`).
+
+#### Chat session cleanup
+
+Since #568 the API cleans up chat sessions. A person can also remove ended sessions from the console list.
+
+- **Remove.** On an ended session, the person who started it, or an administrator, clicks **Remove**.
+  **Clear ended** removes all ended sessions of the person. An administrator can remove the ended sessions of
+  everyone with `POST /api/sessions/remove-ended` and the body `{"all": true}`. The API refuses to remove a live session.
+- A removed session is not in the list for any person. The API keeps the row and the transcript until the
+  retention ends (`retention_days`), because the transcript is append-only. The audit log has the entries
+  `chat-remove` and `chat-remove-ended`.
+- **Reaper.** Each minute, the API does two checks:
+  - It ends a session that did not start. The session has no event from its session server, and its pod is not
+    ready `start_timeout_minutes` after the start. The reason is `start-failed`. The API deletes the Job.
+  - It deletes the Job and the pod of a session that ended more than `reap_grace_minutes` ago.
+- The reaper never stops a session that sent an event: the idle time and `CHAT_MAX_SECONDS` end it. The reaper
+  deletes only Jobs with the console chat labels (`app=agent-chat`, `agentdev/console=true`) of sessions that ended.
+  A second run does nothing more.
+- A pod whose `chat` container stopped, while the forge sidecar still runs, counts as a gone session. The API ends
+  the session, and the reaper deletes the Job.
+- RBAC and the admission policy do not change. The API already deletes only console chat Jobs (the
+  ValidatingAdmissionPolicy `agentdev-api-chat-jobs-delete`). Kubernetes deletes the pod with its Job.
+
+To change the times:
+
+1. Set `api.chat.start_timeout_minutes` and `api.chat.reap_grace_minutes` in `ansible/instance.yml`.
+   Each value must be 1 or more.
+2. Run the Ansible `deploy.yml`.
+
+The database gets the columns `removed_at` and `removed_by` in `chat_sessions` (the db-init Job adds them).
 
 Notes:
 

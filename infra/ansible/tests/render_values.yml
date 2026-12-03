@@ -51,6 +51,8 @@
             CHAT_FORGE_IMAGE: "{{ api_chat_forge_image }}"
             CHAT_IDLE_SECONDS: "{{ api_chat_idle_seconds }}"
             CHAT_RETENTION_DAYS: "{{ api_chat_retention_days }}"
+            CHAT_START_TIMEOUT_SECONDS: "{{ api_chat_start_timeout_seconds }}"
+            CHAT_REAP_GRACE_SECONDS: "{{ api_chat_reap_grace_seconds }}"
             CHAT_MAX_SESSIONS: "{{ api_chat_max_sessions }}"
             CHAT_MAX_SESSIONS_PER_USER: "{{ api_chat_max_sessions_per_user }}"
             CHAT_MODELS: "{{ api_chat_models | join(',') }}"
@@ -74,6 +76,8 @@
           - env.CHAT_SESSIONS == 'true'   # #346
           - env.CHAT_IDLE_SECONDS == '1800'
           - env.CHAT_RETENTION_DAYS == '30'
+          - env.CHAT_START_TIMEOUT_SECONDS == '300'   # #568
+          - env.CHAT_REAP_GRACE_SECONDS == '120'
           - env.CHAT_WORKER_IMAGE == 'ghcr.io/example/agentdev-worker:v0.0.0'
           - >-
             (api_docs | selectattr('kind', 'equalto', 'ValidatingAdmissionPolicy') | first).spec.validations

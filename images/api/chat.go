@@ -11,6 +11,8 @@ package main
 //	POST   /api/sessions                          {"agent", "context"?, "model"?, "effort"?}: start a session (write access)
 //	GET    /api/sessions/{id}                     one session with its live state (read access)
 //	DELETE /api/sessions/{id}                     end it now (write access)
+//	POST   /api/sessions/{id}/remove              remove an ended session from the list (#568: own session or admin)
+//	POST   /api/sessions/remove-ended             {"all"?}: remove the caller's ended sessions; all: every one (admin)
 //	GET    /api/sessions/{id}/events?after=N      SSE: the transcript after event id N, then live (read access)
 //	POST   /api/sessions/{id}/messages            {"text"}: a message as the caller (write access)
 //	POST   /api/sessions/{id}/permissions/{pid}   {"behavior": "allow"|"deny"}: answer once (write access)
@@ -26,6 +28,10 @@ package main
 //   - Model and effort (#570): a session starts with the agent's spec.model and spec.effort. A person may choose another
 //     value at the start or during the session only from the agent's own values and the instance allow-list
 //     (CHAT_MODELS, CHAT_EFFORTS); GET /api/sessions lists the allow-list and the claude-proxy multipliers (cost hint).
+//   - Cleanup (#568): a person removes ended sessions they started from the list; admins remove any. The row and its
+//     append-only transcript stay until the retention prune; a removed session is "not found" for everyone. The reaper
+//     (chat_reap.go) ends sessions stuck in starting after CHAT_START_TIMEOUT_SECONDS and deletes the Jobs of ended
+//     sessions after CHAT_REAP_GRACE_SECONDS.
 //   - The browser never reaches the session pod. The pod accepts only the API (NetworkPolicy) with a per-session
 //     token: HMAC-SHA256(CHAT_TOKEN_KEY, session id). The pod gets only its SHA-256.
 
@@ -65,6 +71,13 @@ type chatCluster interface {
 	// SessionAddr gives host:port of the session server, "" while the pod is not ready, errChatGone when the Job is gone.
 	SessionAddr(ctx context.Context, id string) (string, error)
 	StopSession(ctx context.Context, id string) error
+	// SessionJobs lists the console chat Jobs (#568 reaper): name = session id, and when the Job was created
+	SessionJobs(ctx context.Context) ([]chatJob, error)
+}
+
+type chatJob struct {
+	ID      string
+	Created time.Time
 }
 
 var errChatGone = errors.New("session job is gone")
@@ -77,6 +90,10 @@ type chatConfig struct {
 	// Models and Efforts (#570): values a person may choose in addition to the agent's own spec.model and spec.effort
 	Models  []string
 	Efforts []string
+	// StartTimeout and ReapGrace (#568): a session whose server never answered is ended ("start-failed") after
+	// StartTimeout; the Job of an ended session is deleted ReapGrace after the end. 0 = the defaults.
+	StartTimeout time.Duration
+	ReapGrace    time.Duration
 }
 
 type chatAPI struct {
@@ -128,6 +145,8 @@ func (c *chatAPI) routes(mux *http.ServeMux, verify verifier) {
 	mux.Handle("POST /api/sessions", h("chat-start", c.start))
 	mux.Handle("GET /api/sessions/{id}", h("", c.get))
 	mux.Handle("DELETE /api/sessions/{id}", h("chat-end", c.end))
+	mux.Handle("POST /api/sessions/{id}/remove", h("chat-remove", c.remove))
+	mux.Handle("POST /api/sessions/remove-ended", h("chat-remove-ended", c.removeEnded))
 	mux.Handle("GET /api/sessions/{id}/events", h("", c.events))
 	mux.Handle("POST /api/sessions/{id}/messages", h("chat-message", c.message))
 	mux.Handle("POST /api/sessions/{id}/permissions/{pid}", h("chat-permission", c.permission))
@@ -146,6 +165,7 @@ func (c *chatAPI) resume() {
 			c.startPump(s.ID)
 		}
 	}
+	go c.reapLoop()
 	go func() {
 		for {
 			if n, err := c.store.PruneChat(c.ctx); err != nil {
@@ -202,7 +222,7 @@ func (c *chatAPI) session(r *http.Request, need perm) (*chatSession, perm, error
 		return nil, permNone, &httpErr{http.StatusNotFound, "invalid", "no such session"}
 	}
 	s, err := c.store.GetSession(r.Context(), sid)
-	if errors.Is(err, errChatNotFound) {
+	if errors.Is(err, errChatNotFound) || (err == nil && s.RemovedAt != nil) {
 		return nil, permNone, &httpErr{http.StatusNotFound, "invalid", "no such session"}
 	}
 	if err != nil {
@@ -252,9 +272,11 @@ func (c *chatAPI) fail(rw http.ResponseWriter, r *http.Request, action string, s
 
 type sessionView struct {
 	chatSession
-	Access  string          `json:"access"` // read | write | admin: what the caller may do
-	Viewers []string        `json:"viewers"`
-	State   json.RawMessage `json:"state,omitempty"` // live state from the session server (tokens, idleEndsAt, ...)
+	Access string `json:"access"` // read | write | admin: what the caller may do
+	// CanRemove (#568): the session ended and the caller started it or is an admin
+	CanRemove bool            `json:"canRemove"`
+	Viewers   []string        `json:"viewers"`
+	State     json.RawMessage `json:"state,omitempty"` // live state from the session server (tokens, idleEndsAt, ...)
 }
 
 func (c *chatAPI) view(s chatSession, p perm) sessionView {
@@ -283,7 +305,7 @@ func (c *chatAPI) list(rw http.ResponseWriter, r *http.Request) {
 			cache[k] = p
 		}
 		if p >= permRead {
-			out = append(out, c.view(s, p))
+			out = append(out, c.viewFor(r, s, p))
 		}
 	}
 	writeJSON(rw, http.StatusOK, map[string]any{"sessions": out, "options": c.options(r.Context())})
@@ -295,7 +317,7 @@ func (c *chatAPI) get(rw http.ResponseWriter, r *http.Request) {
 		c.fail(rw, r, "", s, err, nil)
 		return
 	}
-	writeJSON(rw, http.StatusOK, c.view(*s, p))
+	writeJSON(rw, http.StatusOK, c.viewFor(r, *s, p))
 }
 
 // ---- start, end ----
@@ -443,7 +465,7 @@ func (c *chatAPI) end(rw http.ResponseWriter, r *http.Request) {
 	}
 	c.auditChat(r, action, s, "ok", "", nil)
 	s, _ = c.store.GetSession(r.Context(), s.ID)
-	writeJSON(rw, http.StatusOK, c.view(*s, p))
+	writeJSON(rw, http.StatusOK, c.viewFor(r, *s, p))
 }
 
 // ---- messages, permissions ----

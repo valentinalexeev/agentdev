@@ -166,6 +166,7 @@ the meaning given here, and only that meaning. Add a word in the same PR that us
 | Postgres | the PostgreSQL database of the instance |
 | setting | a value in `kind.vars.yml` or `instance.yml` that changes how agentdev operates |
 | sidecar | a second container in the agent pod |
+| reaper | the periodic check of the API that ends chat sessions that did not start and deletes the Jobs of ended sessions (#568) |
 | Claude proxy | the service `claude-proxy` that keeps the Claude credentials and sends the model requests of the agents to the Anthropic API |
 | proxy key | the value that identifies an agent to the Claude proxy (Secret `agent-<name>-proxy`) |
 | proxy credential | the user name and key with which the egress proxy identifies one agent and gives it its own hosts (Secret `agent-<name>-egress-proxy`, #599) |

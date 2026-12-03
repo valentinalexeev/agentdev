@@ -227,7 +227,7 @@ func (k *kubeChat) SessionAddr(ctx context.Context, id string) (string, error) {
 	}
 	if len(pods.Items) > 0 { // the Job has one pod; only the first counts
 		p := pods.Items[0]
-		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed || chatExited(p) {
 			return "", errChatGone
 		}
 		for _, c := range p.Status.Conditions {
@@ -256,4 +256,30 @@ func (k *kubeChat) StopSession(ctx context.Context, id string) error {
 	}
 	return k.c.BatchV1().Jobs(k.cfg.Namespace).Delete(ctx, id, metav1.DeleteOptions{
 		PropagationPolicy: ptr(metav1.DeletePropagationBackground), Preconditions: &metav1.Preconditions{UID: &j.UID}})
+}
+
+// SessionJobs lists the console chat Jobs (#568 reaper), by the labels the admission policy requires.
+func (k *kubeChat) SessionJobs(ctx context.Context) ([]chatJob, error) {
+	l, err := k.c.BatchV1().Jobs(k.cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: "app=agent-chat,agentdev/console=true"})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]chatJob, 0, len(l.Items))
+	for _, j := range l.Items {
+		if chatIDRe.MatchString(j.Name) {
+			out = append(out, chatJob{ID: j.Name, Created: j.CreationTimestamp.Time})
+		}
+	}
+	return out, nil
+}
+
+// chatExited (#568): the chat container has terminated while the forge sidecar still runs (pod 1/2 NotReady). The
+// session server is gone for good (restartPolicy Never), so the session counts as gone.
+func chatExited(p corev1.Pod) bool {
+	for _, cs := range p.Status.ContainerStatuses {
+		if cs.Name == "chat" && cs.State.Terminated != nil {
+			return true
+		}
+	}
+	return false
 }
