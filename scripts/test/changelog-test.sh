@@ -107,6 +107,112 @@ check "release: empty release" "## [Unreleased]
 
 ## [1.1.0] - 2026-02-03" "$(sed -n '3,7p' "$CHANGELOG_FILE")"
 
+# #563: release candidates. rc.1, then --amend adds to it; rc.2 and rc.3 get their own sections; the final
+# release replaces the rc sections with one section and never moves the older sections.
+frag() { # issue section [upgrade text]
+  { printf -- '---\nissue: %s\ntype: fix\nsection: %s\nstatus: done\ntitle: Change %s\n---\n## Summary\n\nText %s.\n' "$1" "$2" "$1" "$1"
+    if [ -n "${3:-}" ]; then printf '\n## Upgrade\n\n%s\n' "$3"; fi; } > "$CHANGELOG_DIR/$1-c.md"
+}
+setup good
+rm "$CHANGELOG_DIR"/*.md
+printf '# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\nIntro of 1.0.0.\n\n### Added\n- Old.\n' > "$CHANGELOG_FILE"
+frag 41 Added "1. Step of 41."
+"$script" release 2.0.0-rc.1 2026-03-01 >/dev/null
+# the owner adds hand-written text to the draft rc section
+awk '{print} /^1\. Step of 41\.$/{print "2. Hand-written step."}' "$CHANGELOG_FILE" > "$tmp/c" && mv "$tmp/c" "$CHANGELOG_FILE"
+frag 42 Fixed
+frag 43 Added "1. Step of 43."
+out=$("$script" release 2.0.0-rc.1 2026-03-02 2>&1) && rc=0 || rc=$?
+check "rc: release of an existing section without --amend is refused" "1" "$rc"
+"$script" release --amend 2.0.0-rc.1 2026-03-02 >/dev/null
+check "rc: --amend adds fragments to the rc section, keeps hand-written steps and later sections" "# Changelog
+
+## [Unreleased]
+
+## [2.0.0-rc.1] - 2026-03-02
+
+### Added
+- **Change 41 (#41).** Text 41.
+- **Change 43 (#43).** Text 43.
+
+### Fixed
+- **Change 42 (#42).** Text 42.
+
+### Upgrade
+**#41:**
+1. Step of 41.
+2. Hand-written step.
+
+**#43:**
+1. Step of 43.
+
+## [1.0.0] - 2026-01-01
+
+Intro of 1.0.0.
+
+### Added
+- Old." "$(cat "$CHANGELOG_FILE")"
+check "rc: --amend deletes the fragments" "" "$(ls "$CHANGELOG_DIR")"
+out=$("$script" release --amend 9.9.9 2026-03-02 2>&1) && rc=0 || rc=$?
+check "rc: --amend of a missing section is refused" "1" "$rc"
+
+frag 44 Fixed "1. Step of 44."
+"$script" release 2.0.0-rc.2 2026-03-03 >/dev/null
+frag 45 Changed
+"$script" release 2.0.0-rc.3 2026-03-04 >/dev/null
+frag 46 Added "1. Step of 46."
+"$script" release --amend 2.0.0-rc.3 2026-03-05 >/dev/null
+check "rc: rc.2 and rc.3 get their own sections in order" "## [2.0.0-rc.3] - 2026-03-05
+## [2.0.0-rc.2] - 2026-03-03
+## [2.0.0-rc.1] - 2026-03-02
+## [1.0.0] - 2026-01-01" "$(grep '^## \[[0-9]' "$CHANGELOG_FILE")"
+frag 47 Fixed
+"$script" release 2.0.0 2026-03-10 >/dev/null 2>&1
+check "rc: final release merges the rc sections (new entries first, upgrade steps rc.1 first)" "# Changelog
+
+## [Unreleased]
+
+## [2.0.0] - 2026-03-10
+
+This section replaces the sections of 2.0.0-rc.1 to 2.0.0-rc.3.
+
+### Added
+- **Change 46 (#46).** Text 46.
+- **Change 41 (#41).** Text 41.
+- **Change 43 (#43).** Text 43.
+
+### Changed
+- **Change 45 (#45).** Text 45.
+
+### Fixed
+- **Change 47 (#47).** Text 47.
+- **Change 44 (#44).** Text 44.
+- **Change 42 (#42).** Text 42.
+
+### Upgrade
+**2.0.0-rc.1**:
+**#41:**
+1. Step of 41.
+2. Hand-written step.
+
+**#43:**
+1. Step of 43.
+
+**2.0.0-rc.2**:
+**#44:**
+1. Step of 44.
+
+**2.0.0-rc.3**:
+**#46:**
+1. Step of 46.
+
+## [1.0.0] - 2026-01-01
+
+Intro of 1.0.0.
+
+### Added
+- Old." "$(cat "$CHANGELOG_FILE")"
+
 # pr-gate against a throw-away git repository
 unset CHANGELOG_FILE CHANGELOG_DIR CHANGES_DIR
 g="$tmp/git"; mkdir -p "$g/scripts"; cp "$here/../changelog.sh" "$here/../changelog.py" "$g/scripts/"

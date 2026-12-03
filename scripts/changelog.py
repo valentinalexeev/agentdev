@@ -5,7 +5,10 @@ Usage (through scripts/changelog.sh):
   check                       validate every fragment; exit 1 with one line per problem
   preview                     print the ## [Unreleased] section as the next release would write it
   release VERSION DATE        write ## [VERSION] - DATE into CHANGELOG.md, move Description parts to
-                              docs/changes/VERSION/, delete released and dropped fragments
+                              docs/changes/VERSION/, delete released and dropped fragments. A final X.Y.Z
+                              replaces the X.Y.Z-rc.N sections with one merged section (#563)
+  release --amend VERSION DATE  add Unreleased and the done fragments to the existing ## [VERSION] section
+                              (a draft RC); keeps its text and hand-written Upgrade steps, moves no other section
   unreleased [FILE]           print the ## [Unreleased] section of FILE (default CHANGELOG.md, '-' = stdin); CI uses it
 
 Paths come from the environment, for tests: CHANGELOG_FILE, CHANGELOG_DIR, CHANGES_DIR (defaults relative to the
@@ -209,38 +212,71 @@ def split_changelog(text):
     return lines[:start], lines[start + 1:end], lines[end:]
 
 
-def merge_sections(existing, frags):
-    """Keep the existing Unreleased lines and add the fragment entries into the same ### sections."""
+def parse_parts(lines):
+    """Split section body lines into (intro, {### name: lines}, order of names)."""
     intro, parts, order, cur = [], {}, [], None
-    for line in existing:
+    for line in lines:
         m = re.match(r"^### (.+?)\s*$", line)
         if m:
             cur = m.group(1)
             if cur not in parts:
                 parts[cur] = []
                 order.append(cur)
+            elif parts[cur]:
+                parts[cur].append("")
             continue
         (parts[cur] if cur else intro).append(line)
-    parts = {k: trim(v) for k, v in parts.items()}
-    for f in sorted(frags, key=Fragment.sort_key):
-        parts.setdefault(f.meta["section"], []).extend(f.entry())
-    ups = [f.upgrade() for f in sorted(frags, key=Fragment.sort_key) if f.upgrade()]
-    if ups:
-        u = parts.setdefault("Upgrade", [])
-        for block in ups:
-            if u:
-                u.append("")
-            u.extend(block)
+    return trim(intro), {k: trim(v) for k, v in parts.items()}, order
+
+
+def render_parts(intro, parts, order):
     names = [s for s in SECTIONS if parts.get(s)]
-    names += [s for s in order if s not in SECTIONS and s != "Upgrade" and parts.get(s)]
+    names += [s for s in order if s not in SECTIONS and s != "Upgrade" and not s.startswith("Upgrade") and parts.get(s)]
     if parts.get("Upgrade"):
         names.append("Upgrade")
+    names += [s for s in order if s.startswith("Upgrade") and s != "Upgrade" and parts.get(s)]
     out = trim(intro)
     for s in names:
         if out:
             out.append("")
         out += [f"### {s}"] + parts[s]
     return out
+
+
+def add_lines(parts, order, name, lines, blank=False):
+    if not lines:
+        return
+    if name not in parts:
+        parts[name] = []
+        order.append(name)
+    if blank and parts[name]:
+        parts[name].append("")
+    parts[name].extend(lines)
+
+
+def merge_sections(existing, frags):
+    """Keep the existing lines (intro, ### parts, hand-written Upgrade text) and add the fragment entries."""
+    intro, parts, order = parse_parts(existing)
+    for f in sorted(frags, key=Fragment.sort_key):
+        add_lines(parts, order, f.meta["section"], f.entry())
+    for f in sorted(frags, key=Fragment.sort_key):
+        add_lines(parts, order, "Upgrade", f.upgrade(), blank=True)
+    return render_parts(intro, parts, order)
+
+
+def find_section(lines, version):
+    """Return (start, end) of the ## [version] section in lines, or None."""
+    pat = re.compile(rf"^## \[{re.escape(version)}\]")
+    for i, l in enumerate(lines):
+        if pat.match(l):
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
+            return i, end
+    return None
+
+
+def rc_key(v):
+    m = re.search(r"-rc\.([0-9]+)$", v)
+    return int(m.group(1)) if m else 0
 
 
 def read_valid():
@@ -268,7 +304,7 @@ def cmd_preview():
         print("\n".join(merged))
 
 
-def cmd_release(version, date):
+def cmd_release(version, date, amend=False):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
         sys.exit(f"release: '{version}' is not a SemVer version X.Y.Z[-pre]")
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
@@ -277,14 +313,59 @@ def cmd_release(version, date):
     done = [f for f in frags if f.status == "done"]
     with open(CHANGELOG, encoding="utf-8") as fh:
         text = fh.read()
-    if re.search(rf"^## \[{re.escape(version)}\]", text, re.M):
-        sys.exit(f"release: {CHANGELOG} already has a section for {version}")
     head, body, tail = split_changelog(text)
-    merged = merge_sections(body, done)
-    out = head + [UNRELEASED, "", f"## [{version}] - {date}"]
-    if merged:
-        out += [""] + merged
-    out += [""] + tail if tail else []
+    if amend:
+        # add to an existing section (a draft RC, #563): new entries merge into its ### parts, every other
+        # section keeps its place
+        loc = find_section(tail, version)
+        if not loc:
+            sys.exit(f"release --amend: {CHANGELOG} has no section for {version}")
+        s, e = loc
+        intro, parts, order = parse_parts(tail[s + 1:e])
+        _, new, norder = parse_parts(merge_sections(body, done))
+        for n in norder:
+            add_lines(parts, order, n, new[n], blank=n.startswith("Upgrade"))
+        merged = render_parts(intro, parts, order)
+        tail = tail[:s] + [f"## [{version}] - {date}"] + ([""] + merged if merged else []) + ([""] + tail[e:] if e < len(tail) else [])
+        out = head + [UNRELEASED, ""] + tail
+    else:
+        if find_section(head + body + tail, version):
+            sys.exit(f"release: {CHANGELOG} already has a section for {version} (use --amend to add to it)")
+        merged = merge_sections(body, done)
+        rcs = []
+        if "-" not in version:
+            # a final release replaces the sections of its release candidates (as 1.2.0 and 1.3.0 did)
+            pat = re.compile(rf"^## \[({re.escape(version)}-rc\.[0-9]+)\]")
+            rcs = sorted({m.group(1) for l in tail for m in [pat.match(l)] if m}, key=rc_key)
+        if rcs:
+            intro, parts, order = parse_parts(merged)
+            first = [f"This section replaces the sections of {rcs[0]}" + (f" to {rcs[-1]}." if len(rcs) > 1 else ".")]
+            ups = []
+            for rc in reversed(rcs):  # newest first in the change lists
+                s, e = find_section(tail, rc)
+                rintro, rparts, rorder = parse_parts(tail[s + 1:e])
+                for n in rorder:
+                    if n.startswith("Upgrade"):
+                        continue
+                    add_lines(parts, order, n, rparts[n])
+                ups.insert(0, (rc, rintro, [(n, rparts[n]) for n in rorder if n.startswith("Upgrade")]))
+                tail = tail[:s] + tail[e:]
+            # Upgrade steps in release order: rc.1 first, then the fragments of the final release
+            new_up = parts.pop("Upgrade", [])
+            order = [n for n in order if n != "Upgrade"]
+            for rc, rintro, rups in ups:
+                for n, lines in rups:
+                    label = f"**{rc}**" + ("" if n == "Upgrade" else f" ({n})") + ":"
+                    add_lines(parts, order, "Upgrade", [label] + lines, blank=True)
+            add_lines(parts, order, "Upgrade", new_up, blank=True)
+            merged = render_parts(first + ([""] + intro if intro else []), parts, order)
+            print(f"merged {', '.join(rcs)} into {version}: rewrite the intro and ### Upgrade for an upgrade from the "
+                  f"previous release and add 'Upgrade from a {version} release candidate'", file=sys.stderr)
+        tail = trim(tail)
+        out = head + [UNRELEASED, "", f"## [{version}] - {date}"]
+        if merged:
+            out += [""] + merged
+        out += [""] + tail if tail else []
     with open(CHANGELOG, "w", encoding="utf-8") as fh:
         fh.write("\n".join(out).rstrip("\n") + "\n")
     moved = 0
@@ -330,6 +411,8 @@ def main(argv):
         cmd_preview()
     elif cmd == "release" and len(argv) == 3:
         cmd_release(argv[1], argv[2])
+    elif cmd == "release" and len(argv) == 4 and argv[1] == "--amend":
+        cmd_release(argv[2], argv[3], amend=True)
     elif cmd == "unreleased" and len(argv) <= 2:
         cmd_unreleased(argv[1] if len(argv) == 2 else CHANGELOG)
     else:
