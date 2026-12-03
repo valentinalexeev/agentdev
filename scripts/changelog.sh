@@ -3,6 +3,7 @@
 #   scripts/changelog.sh check                     validate every changelog.d/ fragment
 #   scripts/changelog.sh preview                   print the next release's entries (existing Unreleased + fragments)
 #   scripts/changelog.sh release VERSION DATE      write "## [VERSION] - DATE" into CHANGELOG.md (release PR step)
+#   scripts/changelog.sh release --amend VERSION [DATE]  add new fragments to an existing draft RC section (#563)
 #   scripts/changelog.sh pr-gate BASE [HEAD]       CI: fragment required for code changes, no direct Unreleased edits
 # The format is in changelog.d/README.md. The logic lives in scripts/changelog.py (Python 3 standard library only).
 set -euo pipefail

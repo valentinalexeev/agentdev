@@ -191,6 +191,7 @@ This section replaces the sections of 2.0.0-rc.1 to 2.0.0-rc.3.
 
 ### Upgrade
 **2.0.0-rc.1**:
+
 **#41:**
 1. Step of 41.
 2. Hand-written step.
@@ -199,10 +200,12 @@ This section replaces the sections of 2.0.0-rc.1 to 2.0.0-rc.3.
 1. Step of 43.
 
 **2.0.0-rc.2**:
+
 **#44:**
 1. Step of 44.
 
 **2.0.0-rc.3**:
+
 **#46:**
 1. Step of 46.
 
@@ -212,6 +215,39 @@ Intro of 1.0.0.
 
 ### Added
 - Old." "$(cat "$CHANGELOG_FILE")"
+
+# #662: the hand-written intro of every RC survives the final release; --amend without a date keeps the date
+setup good
+rm "$CHANGELOG_DIR"/*.md
+printf '# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n\n### Added\n- Old.\n' > "$CHANGELOG_FILE"
+frag 51 Added "1. Step of 51."
+"$script" release 3.0.0-rc.1 2026-04-01 >/dev/null
+awk '{print} /^## \[3\.0\.0-rc\.1\]/{print "";print "INTRO-RC1 line one.";print "INTRO-RC1 line two."}' "$CHANGELOG_FILE" > "$tmp/c" && mv "$tmp/c" "$CHANGELOG_FILE"
+frag 52 Fixed
+"$script" release --amend 3.0.0-rc.1 >/dev/null
+check "intro: --amend without a date keeps the section date" "## [3.0.0-rc.1] - 2026-04-01" "$(grep '^## \[3' "$CHANGELOG_FILE")"
+frag 53 Changed "1. Step of 53."
+"$script" release 3.0.0-rc.2 2026-04-02 >/dev/null
+awk '{print} /^## \[3\.0\.0-rc\.2\]/{print "";print "INTRO-RC2 only line."}' "$CHANGELOG_FILE" > "$tmp/c" && mv "$tmp/c" "$CHANGELOG_FILE"
+frag 54 Fixed
+"$script" release 3.0.0 2026-04-10 >/dev/null 2>&1
+check "intro: final release keeps every RC intro under its label" "## [3.0.0] - 2026-04-10
+
+This section replaces the sections of 3.0.0-rc.1 to 3.0.0-rc.2.
+
+**3.0.0-rc.1**:
+
+INTRO-RC1 line one.
+INTRO-RC1 line two.
+
+**3.0.0-rc.2**:
+
+INTRO-RC2 only line.
+
+### Added" "$(sed -n '/^## \[3\.0\.0\]/,/^### Added/p' "$CHANGELOG_FILE")"
+for c in 51 52 53 54; do
+  check "intro: final release keeps #$c" "1" "$(grep -c "(#$c)" "$CHANGELOG_FILE")"
+done
 
 # pr-gate against a throw-away git repository
 unset CHANGELOG_FILE CHANGELOG_DIR CHANGES_DIR
