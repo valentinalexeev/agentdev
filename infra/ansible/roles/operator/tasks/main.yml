@@ -4,6 +4,11 @@
 - name: Custom toolchains do not use the name of a built-in preset (#565)
   ansible.builtin.include_tasks: preset_names.yml
 
+- name: Check the rollout settings (#176)
+  ansible.builtin.include_tasks: "{{ repo_root }}/infra/ansible/tasks/rollout_check.yml"
+  vars:
+    rollout_check: "{{ operator_rollout }}"
+
 - name: Namespaces with the cost labels (#184)
   kubernetes.core.k8s:
     context: "{{ operator_context }}"
@@ -123,6 +128,10 @@
         APPROVAL_TIMEOUT_MINUTES: "{{ operator_approvals.timeout_minutes }}"
         AGENT_GRACE_SECONDS: "{{ operator_rollout.grace_seconds }}"
         DRAIN_MAX_MINUTES: "{{ operator_rollout.drain_max_minutes }}"
+        ROLLOUT_CANARY: "{{ operator_rollout.canary | default('') }}"
+        ROLLOUT_MAX_UNAVAILABLE: "{{ operator_rollout.max_unavailable | default(1) }}"
+        ROLLOUT_GATE_SECONDS: "{{ operator_rollout.gate_seconds | default(120) }}"
+        ROLLOUT_GATE_TIMEOUT_MINUTES: "{{ operator_rollout.gate_timeout_minutes | default(15) }}"
         EXEC_NS: "{{ operator_exec_ns }}"
         SSH_CA_NS: "{{ operator_ssh_ca_ns }}"
         EXECUTOR_POLL_SECONDS: "{{ operator_executor.poll_seconds }}"

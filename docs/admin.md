@@ -4045,6 +4045,53 @@ operator replaces the pod. The agent saves its work in progress, and the job con
    `kubectl -n coding-agents get agents -o custom-columns='NAME:.metadata.name,UPDATED:.status.conditions[?(@.type=="Updated")].reason'`
 2. Wait until all agents show `Current`.
 
+### Update the platform while agents work
+
+The operator, router, API and egress proxies start the new pod before they stop the old one. The Claude proxy stops
+and starts again. Agent jobs wait for it (#177).
+
+1. Make sure that the system node pool can add one node. On GKE the pool has at most 2 nodes. The update can use the
+   second node for a short time.
+2. Look at the Lease holder of the operator:
+   `kubectl -n <platform namespace> get lease agentdev-operator -o jsonpath='{.spec.holderIdentity}'`
+   Only this pod changes agents.
+
+### Watch the rollout and roll back
+
+An upgrade moves the canary agent first, then the other agents one at a time (#176). If the canary or an agent fails
+its health check, the rollout stops. The other agents keep the previous version.
+
+NOTE: Each change to an operator setting of the agents starts a full rollout, not only a change of an image. For
+example, a change to `DRAIN_MAX_MINUTES` or to the text of `AGENT_EGRESS_HOSTS` moves all agents through the canary
+and the health check.
+
+1. Look at the rollout: `kubectl -n coding-agents get agents`. The column **Rollout** shows `Current`, `Updating`,
+   `Waiting`, `Failed` or `Halted`.
+2. Wait for the end of the rollout: `scripts/rollout-wait.sh --namespace coding-agents`. On GKE, the playbook does
+   this step and fails when the rollout stops.
+3. If the rollout stops, read the reason: `kubectl -n coding-agents get agent <name> -o jsonpath='{.status.rollout}'`.
+4. To roll back, revert the pull request of the upgrade in the deployment repository. The same rollout moves the
+   agents back, canary first.
+
+Settings (Ansible `rollout:`, `config.env` on `kind`): `canary` (`ROLLOUT_CANARY`), `max_unavailable`,
+`gate_seconds`, `gate_timeout_minutes`, `wait`, `wait_minutes`. The playbook checks them: `max_unavailable` is an
+integer from 1 to 100, `gate_seconds` is from 10 to 3600, and `gate_timeout_minutes` is from 1 to 1440.
+
+- **The canary.** The canary must run the new version and pass the health check. So the operator never uses an
+  agent that is paused or blocked. If the agent in `canary` is one of these, the operator uses the first other agent
+  by name. A stopped (scaled-to-zero, idle) agent can be the canary: the operator starts it for the check. After a
+  passed check, the agent stops again when it is idle, like any scale-to-zero agent, so a job that the router gave it
+  during the check finishes. After a failed check (a crash loop, or not ready in time, for example `Pending`), the
+  operator puts the canary back on its previous version and stops it again. If the canary runs a job, the operator
+  waits for the job first (drain, at most `DRAIN_MAX_MINUTES`). The canary shows `Failed` with the reason. If every agent is paused or blocked, the rollout stops and waits. Each agent shows
+  `Waiting` with the reason `NoCanary`. To continue, resume one agent. The rollout then continues.
+- **The canary does not change during its check.** The operator records the canary in `status.rollout.canary`, so
+  an operator restart keeps it. If you pause or block the canary during its check, the operator does not pick
+  another agent. The rollout stops and waits, and the agents show `Waiting` with the reason `CanaryPaused`. Resume
+  the canary to continue, or revert the settings to roll back.
+- **The batch size.** The operator uses at most the number of agents minus one for `max_unavailable` (and at least
+  1). So at least one agent keeps the previous version until the canary passes the check.
+
 ### Drain an agent by hand
 
 Do this task before maintenance of a node, for example.

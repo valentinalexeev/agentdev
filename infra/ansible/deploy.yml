@@ -668,6 +668,15 @@
       changed_when: false
       when: not ansible_check_mode
 
+    # rolling agent rollout (#176): wait until every agent runs the new version, or fail with the agent that stopped it
+    - name: Wait for the agent rollout (canary, then batches)
+      ansible.builtin.command: >-
+        {{ repo_root }}/scripts/rollout-wait.sh --context {{ kube_context }} --namespace {{ agents_ns }}
+        --timeout-minutes {{ rollout.wait_minutes | default(180) }}
+      register: rollout_wait
+      changed_when: false
+      when: not ansible_check_mode and (rollout.wait | default(true) | bool)
+
     - name: Wait for the router
       kubernetes.core.k8s_info:
         <<: *k8s

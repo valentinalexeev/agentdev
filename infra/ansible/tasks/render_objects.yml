@@ -33,6 +33,11 @@
     quiet: true
 
 # #570: a bad effort fails here, not late at the CRD apply. The model rule is tasks/model_check.yml (tasks/checks.yml).
+- name: Check the rollout settings (#176)
+  ansible.builtin.include_tasks: rollout_check.yml
+  vars:
+    rollout_check: "{{ rollout | default({}) }}"
+
 - name: Check the effort of the agents
   ansible.builtin.assert:
     that:
@@ -236,6 +241,10 @@
         APPROVAL_TIMEOUT_MINUTES: "{{ approvals.timeout_minutes | default(30) }}"
         AGENT_GRACE_SECONDS: "{{ rollout.grace_seconds | default(300) }}"
         DRAIN_MAX_MINUTES: "{{ rollout.drain_max_minutes | default(60) }}"
+        ROLLOUT_CANARY: "{{ rollout.canary | default('') }}"
+        ROLLOUT_MAX_UNAVAILABLE: "{{ rollout.max_unavailable | default(1) }}"
+        ROLLOUT_GATE_SECONDS: "{{ rollout.gate_seconds | default(120) }}"
+        ROLLOUT_GATE_TIMEOUT_MINUTES: "{{ rollout.gate_timeout_minutes | default(15) }}"
         EXEC_NS: "{{ exec_ns }}"
         SSH_CA_NS: "{{ ssh_ca_ns }}"
         EXECUTOR_POLL_SECONDS: "{{ executor_poll_seconds }}"

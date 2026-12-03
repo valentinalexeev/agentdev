@@ -113,7 +113,11 @@ github_app:
 #   push_hosts: [fcm.googleapis.com, updates.push.services.mozilla.com, "*.push.apple.com", "*.notify.windows.com"]
 # Approvals (agentdev #67) are on by default and need api.oidc_issuer. To turn them off:
 # approvals: {enabled: false}
-# rollout: {grace_seconds: 300, drain_max_minutes: 60}   # #174: wait for running jobs before an agent pod is replaced
+# rollout:                       # #174 drain, #176 canary rollout (agentdev docs/admin.md, Upgrade an instance)
+#   canary: my-first-agent       # default: the first agent by name
+#   max_unavailable: 1
+#   grace_seconds: 300
+#   drain_max_minutes: 60        # wait for running jobs before an agent pod is replaced
 # Cluster facts (agentdev #384): copy `terraform output platform`. The playbook and the render mode (render.yml) use
 # them in place of reading the cluster; the preflight compares them with the cluster.
 # platform:

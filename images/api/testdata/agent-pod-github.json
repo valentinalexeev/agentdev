@@ -3,6 +3,9 @@
     "labels": {
       "agent": "alice",
       "app": "coding-agent"
+    },
+    "annotations": {
+      "agentdev/version": "e357e00541ac"
     }
   },
   "spec": {

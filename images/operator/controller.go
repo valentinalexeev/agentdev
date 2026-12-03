@@ -78,8 +78,10 @@ type AgentReconciler struct {
 	// Drains: pods whose forge sidecar reported that their jobs ended (#174); nil: replace only on the timeout
 	Drains *DrainSignals
 	Now    func() time.Time
-	wake   chan event.GenericEvent
-	ns     string // agents namespace, for requeueAgent
+	// Rollout: canary, batch size and health gate of a new agent template version (#176)
+	Rollout RolloutConfig
+	wake    chan event.GenericEvent
+	ns      string // agents namespace, for requeueAgent
 }
 
 // +kubebuilder:rbac:groups=agentdev.dev,resources=agents;agents/status,verbs=get;list;watch;update;patch
@@ -243,10 +245,45 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 
 	tcDigest := r.toolchainPodDigest(ctx, &a) // #538: the worker image digest the toolchain install ran with
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "agent-" + a.Name, Namespace: a.Namespace}}
+	// rolling rollout (#176): an agent on an older template version moves only when the canary and the batch allow it
+	ver := r.D.templateVersion()
+	hold, holdPhase, holdReason := false, "", ""
+	isCanary, canaryHeld := false, false
+	{
+		agents, err := r.listAgents(ctx, a.Namespace)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		var canary string
+		canary, canaryHeld, err = r.canary(ctx, agents)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		isCanary = canary == a.Name
+		var cur appsv1.StatefulSet
+		switch err := r.Get(ctx, client.ObjectKeyFromObject(sts), &cur); {
+		case apierrors.IsNotFound(err): // new agent: the current version at once
+		case err != nil:
+			return ctrl.Result{}, err
+		case templateVersionOf(&cur) != ver:
+			hasPod := cur.Spec.Replicas != nil && *cur.Spec.Replicas > 0
+			ok, phase, reason := r.mayMove(&a, agents, canary, canaryHeld, hasPod)
+			hold, holdPhase, holdReason = !ok, phase, reason
+		}
+	}
 	// #577: a security pause for many low or medium events keeps the pod until its running jobs have ended
 	if err := r.Get(ctx, client.ObjectKeyFromObject(sts), sts); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, fmt.Errorf("statefulset: %w", err)
 	}
+	// a stopped canary started for the gate (#262 review F1): remembered in status until it is back to its normal scale:
+	// handed back to the idle path when the gate passed, stopped again when it failed (#262 review F3)
+	prev := a.Status.Rollout
+	failed := prev != nil && prev.Version == ver && prev.Phase == RolloutFailed
+	startedForGate := prev != nil && prev.Version == ver && (prev.Phase == RolloutUpdating || failed) && prev.StartedForGate
+	if failed { // the gate failed on this agent: it keeps (or goes back to) its previous template
+		hold, holdPhase, holdReason = true, RolloutFailed, prev.Reason
+	}
+	rsCanary := failed && prev.Canary
 	holdPaused, pauseAfter, err := r.pauseDrain(ctx, &a, sts)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -257,7 +294,21 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		creating := sts.ResourceVersion == "" // not yet in the API server
 		current := sts.Spec.Replicas          // what the router or a previous reconcile set
 		wasPaused := sts.Annotations["agentdev/paused"] == "true"
-		r.render(&a, sts, psecs...)
+		if !hold { // a held agent keeps its old template (#176); pause, block and replicas below still apply
+			// the template before the move, so a failed gate can put the agent back on it (#262 review F3)
+			var prevTemplate []byte
+			if !creating && templateVersionOf(sts) != ver {
+				if prevTemplate, err = json.Marshal(sts.Spec.Template); err != nil {
+					return err
+				}
+			}
+			r.render(&a, sts, psecs...)
+			if prevTemplate != nil {
+				sts.Annotations[previousTemplateAnnotation] = string(prevTemplate)
+			}
+		} else if sts.Annotations == nil {
+			sts.Annotations = map[string]string{}
+		}
 		if a.Spec.Paused {
 			sts.Annotations["agentdev/paused"] = "true"
 		} else {
@@ -273,6 +324,13 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			sts.Spec.Replicas = ptr.To[int32](1)
 		default: // scale-to-zero and existing: the router owns replicas
 			sts.Spec.Replicas = current
+		}
+		// the canary of a new version runs once so the health gate can check it (#176); idle, it stops again
+		if isCanary && !hold && !a.Spec.Paused && !blocked && rolloutPending(&a, ver) {
+			if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0 && !creating {
+				startedForGate = true
+			}
+			sts.Spec.Replicas = ptr.To[int32](1)
 		}
 		return controllerutil.SetControllerReference(&a, sts, r.Scheme())
 	})
@@ -294,11 +352,58 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("rollout: %w", err)
 	}
+	// rollout state (#176): held agents wait or are halted; moved ones go through the health gate
+	rs := &v1.RolloutStatus{Version: ver, Phase: holdPhase, Reason: holdReason, Canary: rsCanary}
+	if hold {
+		if after == 0 || after > 30*time.Second {
+			after = 30 * time.Second
+		}
+	} else {
+		phase, reason, wait, err := r.gate(ctx, &a, sts, isCanary)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("health gate: %w", err)
+		}
+		rs.Phase, rs.Reason = phase, reason
+		rs.Canary = isCanary
+		if isCanary && canaryHeld && phase == RolloutUpdating {
+			rs.Reason = reasonCanaryPaused + ": paused or blocked during the health gate; the rollout holds until it is resumed"
+		}
+		if phase == RolloutUpdating && isCanary {
+			rs.StartedForGate = startedForGate
+		}
+		// a passed gate hands a canary started for it back to the normal idle path (#262 review F4): the agent asks the
+		// router to stop it after IDLE_SECONDS without a job, so a job the router woke it for during the gate finishes.
+		if phase == RolloutCurrent {
+			if err := r.forgetPreviousTemplate(ctx, sts); err != nil {
+				return ctrl.Result{}, fmt.Errorf("previous template: %w", err)
+			}
+		}
+		if phase == RolloutFailed && (a.Status.Rollout == nil || a.Status.Rollout.Phase != RolloutFailed) {
+			l.Info("rollout stopped: the health gate failed", "agent", a.Name, "version", ver, "reason", reason)
+		}
+		if wait > 0 && (after == 0 || wait < after) {
+			after = wait
+		}
+	}
+	// a failed gate (#262 review F3): back to the previous template, and a canary started for the gate back to 0
+	if rs.Phase == RolloutFailed {
+		restored, stopped, err := r.rollBack(ctx, &a, sts, startedForGate)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("roll back the failed agent: %w", err)
+		}
+		rs.StartedForGate = startedForGate && !stopped
+		if restored && !failed {
+			rs.Reason += "; the agent is back on its previous template"
+		}
+		if rs.StartedForGate && (after == 0 || after > 10*time.Second) {
+			after = 10 * time.Second
+		}
+	}
 	tc, tcErr := r.observeToolchain(ctx, &a)
 	if tcErr != nil {
 		l.Error(tcErr, "toolchain report not recorded, will retry", "agent", a.Name)
 	}
-	if err := r.updateStatus(ctx, &a, sts, tc, updated); err != nil {
+	if err := r.updateStatus(ctx, &a, sts, tc, rs, updated); err != nil {
 		return ctrl.Result{}, err
 	}
 	if pauseAfter > 0 && (after == 0 || pauseAfter < after) {
@@ -360,14 +465,14 @@ func (r *AgentReconciler) relayout(ctx context.Context, a *v1.Agent) (wait bool,
 	return pvc.DeletionTimestamp != nil, nil
 }
 
-func (r *AgentReconciler) updateStatus(ctx context.Context, a *v1.Agent, sts *appsv1.StatefulSet, tc *v1.AgentToolchainStatus, extra ...metav1.Condition) error {
+func (r *AgentReconciler) updateStatus(ctx context.Context, a *v1.Agent, sts *appsv1.StatefulSet, tc *v1.AgentToolchainStatus, rs *v1.RolloutStatus, extra ...metav1.Condition) error {
 	want := int32(0)
 	if sts.Spec.Replicas != nil {
 		want = *sts.Spec.Replicas
 	}
 	// a copy: equalStatus compares against a.Status, so the new conditions must not be written into it first
 	s := v1.AgentStatus{Ready: sts.Status.ReadyReplicas, ObservedGeneration: a.Generation,
-		Conditions: append([]metav1.Condition(nil), a.Status.Conditions...), Toolchain: tc}
+		Conditions: append([]metav1.Condition(nil), a.Status.Conditions...), Toolchain: tc, Rollout: rs}
 	for _, c := range extra {
 		meta.SetStatusCondition(&s.Conditions, c)
 	}
@@ -432,7 +537,7 @@ func pausedBy(a *v1.Agent) string {
 }
 
 func equalStatus(x, y v1.AgentStatus) bool {
-	if !equality.Semantic.DeepEqual(x.Toolchain, y.Toolchain) {
+	if !equality.Semantic.DeepEqual(x.Toolchain, y.Toolchain) || !equality.Semantic.DeepEqual(x.Rollout, y.Rollout) {
 		return false
 	}
 	if x.Phase != y.Phase || x.Ready != y.Ready || x.Image != y.Image || x.ObservedGeneration != y.ObservedGeneration || len(x.Conditions) != len(y.Conditions) {
