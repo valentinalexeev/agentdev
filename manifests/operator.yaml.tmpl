@@ -9,7 +9,7 @@ kind: Role
 metadata: {name: agentdev-operator, namespace: ${AGENTS_NS}}
 rules:   # same rules as the generated images/operator/config/rbac/role.yaml, scoped to one namespace
 - {apiGroups: [agentdev.dev], resources: [agents, agents/status], verbs: [get, list, watch, update, patch]}
-# projects (#54): read only; members edit spec.guideAppend through the API
+# projects (#54): read only; administrators edit Projects (spec.guideAppend) with kubectl, there is no API for it
 - {apiGroups: [agentdev.dev], resources: [projects], verbs: [get, list, watch]}
 - {apiGroups: [apps], resources: [statefulsets], verbs: [get, list, watch, create, update, patch, delete]}
 - {apiGroups: [""], resources: [services], verbs: [get, list, watch, create, update, patch, delete]}
