@@ -54,8 +54,22 @@ type ProjectSecretReconciler struct {
 	// Property is the key inside the remote value: "value" for the Kubernetes provider (kind: the value Secret has one
 	// key, value), "" for GCP Secret Manager (the payload is the value itself)
 	Property string
-	// Recorder writes the Warning event Deprecated when an object uses spec.project or scope project (#643); nil: none.
+	// Recorder writes the Warning events Deprecated (spec.project or scope project, #643) and ReservedEnvName (#652); nil: none.
 	Recorder record.EventRecorder
+}
+
+// EnvNameReservedCondition (#652): True when a mode-env ProjectSecret stored before 1.4.0 names a variable that is
+// reserved now. The operator does not inject it; the admin must delete it and add it again under another name.
+const EnvNameReservedCondition = "EnvNameReserved"
+
+// envNameCondition is the EnvNameReserved condition of ps, and whether the name is reserved.
+func envNameCondition(ps *v1.ProjectSecret) (metav1.Condition, bool) {
+	if reservedEnvName(ps) {
+		return metav1.Condition{Type: EnvNameReservedCondition, Status: metav1.ConditionTrue, Reason: "ReservedEnvName", ObservedGeneration: ps.Generation,
+			Message: "env.name " + ps.Spec.Env.Name + " is reserved since agentdev 1.4.0 and is not injected into the agent; delete this secret and add it again under another name"}, true
+	}
+	return metav1.Condition{Type: EnvNameReservedCondition, Status: metav1.ConditionFalse, Reason: "Allowed", ObservedGeneration: ps.Generation,
+		Message: "env name allowed"}, false
 }
 
 // desiredExternalSecret is the ExternalSecret for one ProjectSecret. creationPolicy Owner: ESO owns ps-<name> and
@@ -197,6 +211,15 @@ func (r *ProjectSecretReconciler) setStatus(ctx context.Context, ps *v1.ProjectS
 			Reason: "Deprecated", Message: depMsg, ObservedGeneration: ps.Generation})
 	} else {
 		meta.RemoveStatusCondition(&st.Conditions, ConditionDeprecated)
+	}
+	if ps.Spec.Mode == "env" {
+		c, reserved := envNameCondition(ps)
+		old := meta.FindStatusCondition(ps.Status.Conditions, EnvNameReservedCondition)
+		// one Warning event per generation: only when the condition is first set for this generation
+		if reserved && r.Recorder != nil && (old == nil || old.Status != metav1.ConditionTrue || old.ObservedGeneration != ps.Generation) {
+			r.Recorder.Event(ps, corev1.EventTypeWarning, "ReservedEnvName", c.Message)
+		}
+		meta.SetStatusCondition(&st.Conditions, c)
 	}
 	conditionsChanged := !conditionsEqual(ps.Status.Conditions, st.Conditions)
 	if conditionsChanged || len(ps.Status.Conditions) == 0 || ps.Status.Phase != st.Phase || ps.Status.Message != st.Message || ps.Status.ObservedGeneration != st.ObservedGeneration ||
