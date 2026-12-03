@@ -124,7 +124,8 @@ approvals: {enabled: false}                   # APPROVALS
 # api_approval_deny_accounts: []              # APPROVAL_DENY_ACCOUNTS (a list now)
 # usage: {five_hour: 80, weekly: 90}          # USAGE_FIVE_HOUR, USAGE_WEEKLY
 # notifications: {channels: [], subject: "mailto:admin@agentdev.local"}   # NOTIFY_CHANNELS, NOTIFY_SUBJECT
-# api: {chat: {enabled: false, idle_minutes: 30, retention_days: 30, max_sessions: 0, max_sessions_per_user: 0, start_timeout_minutes: 5, reap_grace_minutes: 2}}
+# api: {chat: {enabled: false, idle_minutes: 30, retention_days: 30, max_sessions: 0, max_sessions_per_user: 0}}
+# api: {chat: {start_timeout_minutes: 5, reap_grace_minutes: 2}}   # CHAT_START_TIMEOUT_SECONDS, CHAT_REAP_GRACE_SECONDS (#568)
 #                                             # CHAT_SESSIONS, CHAT_IDLE_MINUTES, CHAT_RETENTION_DAYS, CHAT_MAX_SESSIONS*
 # forge_kind: gitea                           # FORGE_KIND (the API)
 # github_url: https://github.com              # GITHUB_URL
