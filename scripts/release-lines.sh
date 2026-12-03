@@ -8,7 +8,10 @@
 #   scripts/release-lines.sh forward LOWER          merge LOWER into the next line up on a merge/ branch and push it
 #   scripts/release-lines.sh release X.Y.Z [DATE]   release PR step (docs/release.md §6 steps 1-2): branch
 #                                                   chore/release-X.Y.Z from release/X.Y, assemble changelog.d/ into
-#                                                   CHANGELOG.md (scripts/changelog.sh release) and commit; not pushed
+#                                                   CHANGELOG.md (scripts/changelog.sh release) and commit; not pushed.
+#                                                   If $remote has chore/release-X.Y.Z with a draft X.Y.Z section (open
+#                                                   RC PR), merge the line into it and run changelog.sh release --amend
+#                                                   instead (#664); a final X.Y.Z prints the RC rewrite reminder
 #   scripts/release-lines.sh kind BRANCH            print the PR kind of a head branch: release (chore/release-* or
 #                                                   agent/<name>/release-*), merge (merge/* or agent/<name>/merge-*),
 #                                                   or other (#510: a sandboxed agent pushes only to agent/<name>/*)
@@ -109,9 +112,10 @@ case "$cmd" in
     echo "open a PR $branch -> $hi; a conflict-free hop with green CI may be merged by the bot (ADR 0004)"
     ;;
   release)
-    ver="${1:?usage: release X.Y.Z [DATE]}" date="${2:-$(date -u +%F)}"
-    [[ "$ver" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "release: '$ver' is not X.Y.Z[-pre]" >&2; exit 64; }
+    ver="${1:?usage: release X.Y.Z [DATE]}" date_arg="${2:-}" date="${2:-$(date -u +%F)}"
+    [[ "$ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]] || { echo "release: '$ver' is not X.Y.Z[-pre]" >&2; exit 64; }
     line="release/${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+    branch="chore/release-$ver"
     if ! git diff --quiet || ! git diff --cached --quiet; then
       echo "release: working tree is not clean" >&2
       exit 1
@@ -120,17 +124,48 @@ case "$cmd" in
     git rev-parse -q --verify "refs/remotes/$remote/$line" >/dev/null || {
       echo "release: $line does not exist; cutting a line is an owner decision (CLAUDE.md §7a)" >&2; exit 1; }
     "$0" check --strict "$line" "$remote/$line"
-    git checkout -B "chore/release-$ver" "$remote/$line"
+    has_section() { git show "$1:CHANGELOG.md" 2>/dev/null | grep -qF "## [$ver]"; }
+    if has_section "$remote/$line"; then
+      echo "release: $line already has a section for $ver (released); pick the next version" >&2
+      exit 1
+    fi
+    if git rev-parse -q --verify "refs/remotes/$remote/$branch" >/dev/null && has_section "$remote/$branch"; then
+      # an open release PR with a draft section (#664): add the fragments merged since, keep its hand-written text.
+      # Merge the line in first (merge commits only, never rebase or force push a pushed branch).
+      git checkout -B "$branch" "$remote/$branch"
+      git merge --no-ff --no-edit -m "chore(merge): $line into $branch" "$remote/$line" || {
+        echo "release: conflict merging $line into $branch; resolve, commit, then run this again" >&2; exit 2; }
+      if [ -n "$date_arg" ]; then scripts/changelog.sh release --amend "$ver" "$date_arg"
+      else scripts/changelog.sh release --amend "$ver"; fi
+      git add -A CHANGELOG.md changelog.d docs/changes
+      if git diff --cached --quiet; then
+        echo "release: no new fragments for $ver; $branch unchanged"
+        exit 0
+      fi
+      git commit -m "chore(release): v$ver, add new fragments" -m "Added by scripts/changelog.sh release --amend (#563, #664)."
+      echo "next: check the new entries and ### Upgrade of $ver, push $branch (no force push)"
+      exit 0
+    fi
+    git checkout -B "$branch" "$remote/$line"
+    rcs=""
+    if [ -z "${BASH_REMATCH[4]:-}" ]; then
+      rcs=$(grep -oE "^## \[$ver-rc\.[0-9]+\]" CHANGELOG.md | sed -E 's/^## \[(.*)\]/\1/' | tr '\n' ' ' || true)
+    fi
     scripts/changelog.sh release "$ver" "$date"
     git add -A CHANGELOG.md changelog.d docs/changes
     git commit -m "chore(release): v$ver" -m "Assembled from changelog.d/ by scripts/changelog.sh release (#448)."
+    if [ -n "$rcs" ]; then
+      echo "next: the RC sections (${rcs% }) are merged into $ver. Rewrite its intro (the RC intros are kept under"
+      echo "      their labels as material) and ### Upgrade for an upgrade from the previous release, and add"
+      echo "      'Upgrade from a $ver release candidate' (docs/release.md §6 step 2)"
+    fi
     echo "next: bump the pinned examples (docs/release.md §6 step 3), amend, push, open the PR into $line"
     ;;
   kind)
     branch_kind "${1:?usage: kind BRANCH}"
     ;;
   *)
-    sed -n '2,16p' "$0" >&2
+    sed -n '2,20p' "$0" >&2
     exit 64
     ;;
 esac

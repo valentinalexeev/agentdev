@@ -101,6 +101,11 @@ Branches, tags and forward merges follow [ADR 0004](adr/0004-branching-and-relea
    under one `### Upgrade`, labelled by RC. The hand-written intro of each RC is kept in the new intro, labelled by
    RC, so nothing is lost. Then rewrite the intro and `### Upgrade` as steps from the previous
    release and add `### Upgrade from a X.Y.Z release candidate`.
+   `scripts/release-lines.sh release` picks the form (#664). If the remote already has `chore/release-X.Y.Z-rc.N`
+   with a draft section for that version (the RC PR is open), it checks out that branch, merges `release/X.Y` into
+   it with a merge commit and runs `--amend` (the date stays unless you give one). It refuses a version that is
+   already on `release/X.Y`. For a final `X.Y.Z` with RC sections it prints the reminder to rewrite the intro and
+   `### Upgrade`.
    `scripts/upgrade-notes.sh <from> <to>` prints only these `### Upgrade` parts for the versions in (from, to]. It
    reads `CHANGELOG.md` at tag `v<to>` of the agentdev repository that holds the script. It works from a
    deployment repository too. `--repo <path or URL>` selects another agentdev clone. Before the tag exists, set `CHANGELOG_REF=chore/release-X.Y.Z`. Use its
