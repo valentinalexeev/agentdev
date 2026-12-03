@@ -86,6 +86,9 @@ const MINE = large ? ['acme/shop-api', 'acme/web', 'acme/mobile', 'acme/infra-li
 let mode = 'up' // up | starting | down | expire
 let admin = true
 
+// forge web host of the mock jobs (#413): the UI links only to the configured host of the agent's forge kind
+const forgeWeb = (forge) => forge === 'github' ? 'https://github.com' : 'https://gitea.example'
+
 function api(req, res, url) {
   if (mode === 'starting') { res.writeHead(502, { 'Content-Type': 'text/html' }); return res.end('<html>502 Bad Gateway</html>') }
   if (mode === 'down') return req.socket.destroy()
@@ -133,7 +136,7 @@ createServer((req, res) => {
   if (url.pathname === '/mock/new-approval') { newApproval(); return send(res, 200, { approvals: D.approvals.length }) }
   if (url.pathname === '/mock/member' || url.pathname === '/mock/admin') { admin = url.pathname === '/mock/admin'; return send(res, 200, { admin }) }
   if (url.pathname.startsWith('/mock/')) { mode = url.pathname.slice(6); return send(res, 200, { mode }) }
-  if (url.pathname === '/config.json') return send(res, 200, { oidcIssuer: `http://localhost:${port}/oidc/`, oidcClientId: 'agentdev' })
+  if (url.pathname === '/config.json') return send(res, 200, { oidcIssuer: `http://localhost:${port}/oidc/`, oidcClientId: 'agentdev', forgeUrls: { gitea: 'https://gitea.example', github: 'https://github.com' } })
   if (url.pathname.startsWith('/api/')) return api(req, res, url)
   let f = join(dist, url.pathname)
   if (!existsSync(f) || url.pathname === '/') f = join(dist, 'index.html')
@@ -274,7 +277,7 @@ function makeJobs() {
       const outcome = phase === 'done' ? ((i + j) % 3 === 0 ? 'closed' : 'merged') : undefined
       const t = now - ((i * 7 + j * 3) % 50) * hr - j * 13 * min
       out.push({ id: `${a.name}/${repo}/issue-${n}`, agent: a.name, repo, forge: a.forge, issue: n, pr: pr || undefined, title: TITLES[(i + j) % TITLES.length],
-        url: `https://github.com/${repo}/issues/${n}`, prUrl: pr ? `https://github.com/${repo}/pull/${pr}` : undefined, phase, outcome,
+        url: `${forgeWeb(a.forge)}/${repo}/issues/${n}`, prUrl: pr ? `${forgeWeb(a.forge)}/${repo}/pull/${pr}` : undefined, phase, outcome,
         created: iso(t - 5 * hr), updated: iso(t), closed: phase === 'done' ? iso(t) : undefined })
     }
   })

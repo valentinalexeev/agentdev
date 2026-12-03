@@ -13,6 +13,7 @@ import './index.css'
 import { App } from './App.tsx'
 import { loadConfig } from './config'
 import { userManager } from './auth'
+import { setForgeUrls } from './links'
 
 // the theme the person chose (light or dark); without one the system setting applies
 try {
@@ -22,5 +23,5 @@ try {
 
 const root = createRoot(document.getElementById('root')!)
 loadConfig()
-  .then((cfg) => root.render(<StrictMode><App um={userManager(cfg)} /></StrictMode>))
+  .then((cfg) => { setForgeUrls(cfg.forgeUrls); root.render(<StrictMode><App um={userManager(cfg)} /></StrictMode>) })
   .catch((e) => root.render(<p className="agd-error" style={{ padding: 16 }}>agentdev UI cannot start: {String(e.message ?? e)}</p>))

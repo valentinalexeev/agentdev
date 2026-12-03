@@ -11,6 +11,7 @@
     platform_ns: agentdev-platform
     agents_ns: coding-agents
     forge_url: https://api.github.com
+    forge_kind: github
     sm_security_siem: security-siem
     platform_sm_prefix: platform-
     approvals: {enabled: true}
@@ -133,11 +134,16 @@
             OIDC_ISSUER: "{{ api_oidc_issuer }}"
             OIDC_CLIENT_ID: "{{ api_oidc_client_id }}"
             OIDC_SCOPES: "{{ api_ui_oidc_scopes }}"
+            FORGE_GITEA_URL: "{{ api_ui_forge_gitea_url }}"
+            FORGE_GITHUB_URL: "{{ api_github_url }}"
           replace: []
 
     - name: The defaults are the authentik values
       ansible.builtin.assert:
         that:
+          # #413: forge_kind github (the group_vars default): no Gitea host, GitHub links on github.com
+          - ui_default_env.FORGE_GITEA_URL | default('') == ''
+          - ui_default_env.FORGE_GITHUB_URL == 'https://github.com'
           - ui_default_env.OIDC_CLIENT_ID == 'agentdev'
           - ui_default_env.OIDC_SCOPES == 'openid profile email forge'
           - api_oidc_audience == 'agentdev'
@@ -158,3 +164,21 @@
           - ui_override_env.OIDC_CLIENT_ID == 'my-client'
           - ui_override_env.OIDC_SCOPES == 'openid profile email groups forge'
           - override_audience == 'my-client'
+
+    # #413: an external Gitea gives the UI its public host; forge_public_url wins over forge_url
+    - name: Render the UI for an external Gitea
+      ansible.builtin.set_fact:
+        ui_gitea_env: "{{ (lookup('ansible.builtin.template', '../templates/render.j2', template_vars=ui_render)
+                           | from_yaml_all | selectattr('kind', 'equalto', 'Deployment') | first).spec.template.spec.containers[0].env
+                           | selectattr('value', 'defined') | items2dict(key_name='name', value_name='value') }}"
+        ui_gitea_public: "{{ api_ui_forge_gitea_url }}"
+      vars:
+        forge_kind: gitea
+        forge_url: https://gitea.example.com
+        ui_render: *ui_render
+
+    - name: The external Gitea host reaches the UI
+      ansible.builtin.assert:
+        that:
+          - ui_gitea_env.FORGE_GITEA_URL == 'https://gitea.example.com'
+          - ui_gitea_public == 'https://gitea.example.com'

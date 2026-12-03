@@ -21,6 +21,7 @@ import { ago, kTokens, short } from './format'
 import { Markdown } from './Markdown.tsx'
 import { openStream } from './stream'
 import { useData } from './useData'
+import { forgeHref } from './links'
 import { AgentTag, Empty, Icon, PersonTag, Untrusted } from './ui'
 
 const LIST_MS = 15000
@@ -431,7 +432,7 @@ function Draft({ it, s, token, canCreate, act, busy }: {
     setMade(await createDraftIssue(token, s.id, it.id, edit))
     setEditing(false)
   })
-  const safeURL = issue && /^https?:\/\//.test(issue.url) ? issue.url : ''
+  const safeURL = issue ? forgeHref(issue.url, s.forge) : ''
   return (
     <section className={`agd-draft ${issue ? 'agd-draft-done' : ''}`} aria-label={`Issue draft ${it.id}`}>
       <div className="agd-draft-head"><Icon name={issue ? 'approval' : 'alert'} />

@@ -17,6 +17,9 @@ spec:
         - {name: OIDC_ISSUER, value: "${OIDC_ISSUER}"}
         - {name: OIDC_CLIENT_ID, value: "${OIDC_CLIENT_ID}"}
         - {name: OIDC_SCOPES, value: "${OIDC_SCOPES}"}
+        # forge web URLs (#413): issue and PR links render as links only on these hosts; empty: no Gitea links
+        - {name: FORGE_GITEA_URL, value: "${FORGE_GITEA_URL}"}
+        - {name: FORGE_GITHUB_URL, value: "${FORGE_GITHUB_URL}"}
         - {name: API_UPSTREAM, value: "http://agentdev-api.${PLATFORM_NS}.svc.cluster.local:8080"}
         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
         # nginx writes its rendered config, pid and temp files: only these are writable

@@ -17,6 +17,10 @@ api_oidc_audience: "{{ api.oidc_audience | default(api_oidc_client_id) }}"
 # scopes the UI asks for (#323). authentik: the default. Providers that issue `groups` only on request (Pocket ID):
 # 'openid profile email groups forge'
 api_ui_oidc_scopes: "{{ api.ui_oidc_scopes | default('openid profile email forge') }}"
+# forge web URLs of the UI (#413): issue and PR links render as links only on these hosts. Gitea: forge_public_url,
+# else forge_url when forge_kind is gitea; kind sets the Gitea host URL. GitHub: github_url.
+api_ui_forge_gitea_url: >-
+  {{ api.ui_forge_gitea_url | default(forge_public_url | default(forge_url if (forge_kind | default('gitea')) == 'gitea' else '', true), true) }}
 # forge for the live permission check of writes; the API speaks the Gitea API only (images/api/forge.go)
 api_forge_url: "{{ api.forge_url | default(forge_url) }}"
 # security_events / api_audit retention in Postgres (SECURITY_DB_RETENTION_DAYS on kind)
