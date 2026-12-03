@@ -73,6 +73,9 @@ const projectGuideHeading = "\n## Project guide (from the members of project %s,
 // guideMaxProjectBytes caps the project section in the guide (the CRD allows 8 KiB; the whole guide stays small).
 const guideMaxProjectBytes = 8192
 
+// guideTruncated ends a guide text that was cut; the worker loop uses the same marker for its own cap (#658).
+const guideTruncated = "[guide truncated]"
+
 // projectOf returns the agent's Project when spec.project names one that contains spec.repo on the same forge. The
 // reason is "" for no project, else why the project is not used.
 func (r *AgentReconciler) projectOf(ctx context.Context, a *v1.Agent) (*v1.Project, string, error) {
@@ -134,7 +137,7 @@ func projectSection(p *v1.Project) string {
 		if i := strings.LastIndexByte(text, '\n'); i > 0 {
 			text = text[:i]
 		}
-		text = strings.ToValidUTF8(text, "")
+		text = strings.ToValidUTF8(text, "") + "\n" + guideTruncated // #658: the cut is visible to the agent
 	}
 	if text != "" {
 		fmt.Fprintf(&b, projectGuideHeading, p.Name)

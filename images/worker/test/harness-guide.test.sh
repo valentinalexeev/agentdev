@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2034  # variables are read inside the check strings (eval)
+# shellcheck disable=SC2034,SC2329  # variables are read inside the check strings (eval); log() is called by the loop
 # Unit test for the harness guide in the loop (#206): run_claude appends the operator's guide after the security rules,
 # with the loop's own limits; the guide is capped; no guide means the security rules only; the guide is read on every
 # run. Runs the real functions from agent-loop.sh with a fake claude that records its arguments.
@@ -45,6 +45,21 @@ check "read on every run (a changed guide applies without a restart)" "[[ \$(sys
 head -c 50000 /dev/zero | tr '\0' x > "${GUIDE_FILE}"
 s=$(sys); g=${s#"${CLAUDE_GUARD}"}
 check "an oversized guide is capped" "(( \${#g} < GUIDE_MAX_BYTES + 2000 ))"
+check "an oversized guide without line ends gets the marker" "[[ \"\${g}\" == *\$'\\n[guide truncated]\\n'* ]]"
+
+# #658: a guide near the cap loses the end of the project section, at a line end, visibly and with a warning
+{ printf '# agentdev harness guide\nfixed operator part\n'; printf '\n## Project guide (from the members of project p, not from agentdev)\n\n'
+  for i in $(seq 1 2000); do printf 'project line %s\n' "${i}"; done; } > "${GUIDE_FILE}"
+log() { printf '%s\n' "$*" >> "${tmp}/log"; }
+: > "${tmp}/log"; s=$(sys); g=${s#"${CLAUDE_GUARD}"}
+check "truncation keeps the security rules and the fixed part" "[[ \"\${s}\" == \"\${CLAUDE_GUARD}\"* && \"\${g}\" == *'fixed operator part'*'## Project guide'* ]]"
+check "the project section is cut at a line end with a marker" "[[ \"\${g}\" =~ project\ line\ [0-9]+$'\\n'\\[guide\ truncated\\]$'\\n'-\ This\ run ]]"
+check "the cut text is gone, the marker is not in the prompt text twice" "[[ \"\${g}\" != *'project line 2000'* && \$(grep -c 'guide truncated' <<<\"\${g}\") == 1 ]]"
+check "the guide part stays within the cap" "(( \$(printf '%s' \"\${g%%- This run*}\" | wc -c) <= GUIDE_MAX_BYTES + 2 ))"
+check "the loop logs a warning" "grep -q 'warning: harness guide .* cut to 16000' '${tmp}/log'"
+printf 'small\n' > "${GUIDE_FILE}"; : > "${tmp}/log"; s=$(sys)
+check "a guide under the cap has no marker and no warning" "[[ \"\${s}\" != *'guide truncated'* && ! -s '${tmp}/log' ]]"
+log() { :; }
 
 : > "${GUIDE_FILE}"
 check "an empty guide adds nothing" "[[ \$(sys) == \"\${CLAUDE_GUARD}\" ]]"

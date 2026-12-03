@@ -475,9 +475,21 @@ model_args() {
 # win. Capped: it is in the context of every run. Missing or empty: the run has the security rules only.
 GUIDE_FILE="${GUIDE_FILE:-/etc/agentdev/guide/guide.md}"
 GUIDE_MAX_BYTES=16000   # operator: fixed part max. 6000, project section (#54) max. 8 KiB plus its heading
+GUIDE_TRUNCATED='[guide truncated]'
 harness_guide() {
-  local g=""
-  [[ -f "${GUIDE_FILE}" && -r "${GUIDE_FILE}" ]] && g=$(head -c "${GUIDE_MAX_BYTES}" "${GUIDE_FILE}" 2>/dev/null)
+  local g="" size=0
+  if [[ -f "${GUIDE_FILE}" && -r "${GUIDE_FILE}" ]]; then
+    size=$(wc -c < "${GUIDE_FILE}" 2>/dev/null || echo 0)
+    g=$(head -c "${GUIDE_MAX_BYTES}" "${GUIDE_FILE}" 2>/dev/null)
+  fi
+  # #658: over the cap, cut at a line end with room for a visible marker. The operator's fixed part comes first and
+  # is far below the cap, so the end that is cut is the project section (#54); the security rules are not in this file.
+  if (( size > GUIDE_MAX_BYTES )); then
+    g=$(head -c "$(( GUIDE_MAX_BYTES - ${#GUIDE_TRUNCATED} - 2 ))" "${GUIDE_FILE}" 2>/dev/null)
+    [[ "${g}" == *$'\n'* ]] && g="${g%$'\n'*}"
+    g="${g}"$'\n'"${GUIDE_TRUNCATED}"
+    log "warning: harness guide ${GUIDE_FILE} has ${size} bytes, cut to ${GUIDE_MAX_BYTES} (the end of the project section is lost)" >&2
+  fi
   # what only the loop knows: its own limits and the tools it gives Claude
   printf '%s' "${g}"
   [[ -n "${g}" ]] && printf '\n- This run: at most %s turns. Allowed tools: %s.%s\n' "${MAX_TURNS}" "${CLAUDE_TOOLS}" \

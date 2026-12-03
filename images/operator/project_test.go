@@ -62,7 +62,7 @@ func TestProjectGuideSanitizedAndCapped(t *testing.T) {
 		t.Fatalf("control characters kept: %q", s[:80])
 	}
 	body := s[strings.Index(s, "\n\n")+2:]
-	if len(body) > guideMaxProjectBytes+1 || !strings.HasSuffix(body, "text\n") {
+	if len(body) > guideMaxProjectBytes+len(guideTruncated)+2 || !strings.HasSuffix(body, "text\n"+guideTruncated+"\n") {
 		t.Fatalf("not capped at a line end: %d bytes, tail %q", len(body), body[len(body)-20:])
 	}
 	if strings.Contains(s, "- Project big: repositories") {
@@ -109,5 +109,21 @@ func TestProjectMapsToItsAgents(t *testing.T) {
 	reqs := r.agentsOfProject(context.Background(), project("shop", []string{"owner/repo"}, ""))
 	if len(reqs) != 1 || reqs[0].Name != "di" {
 		t.Fatalf("requests: %+v", reqs)
+	}
+}
+
+// #658: a project text under the cap gets no marker, and the largest guide (fixed part, project section with heading
+// and marker) stays under the worker loop's GUIDE_MAX_BYTES (16000), so the loop cuts nothing in the normal case
+func TestProjectGuideMarkerAndLoopCap(t *testing.T) {
+	if s := projectSection(project("small", []string{"owner/repo"}, "short text")); strings.Contains(s, guideTruncated) {
+		t.Errorf("marker on a short text: %q", s)
+	}
+	name := strings.Repeat("p", 253)
+	s := projectSection(project(name, []string{"owner/repo"}, strings.Repeat("x", 20000)))
+	if !strings.HasSuffix(s, guideTruncated+"\n") {
+		t.Errorf("cut text without the marker: tail %q", s[len(s)-30:])
+	}
+	if n := guideMaxBytes + len(s); n >= 16000 {
+		t.Errorf("fixed part (%d) + project section (%d) = %d, not under the loop cap 16000", guideMaxBytes, len(s), n)
 	}
 }

@@ -580,6 +580,9 @@ fixed part.
 
 Rules for `spec.guideAppend`:
 - The maximum size is 8 KiB. The operator removes control characters (except new line and tab).
+- A longer text is cut at a line end and ends with `[guide truncated]`. The worker loop also caps the whole guide at
+  16000 bytes: it cuts the end (the project section, never the security rules or the agentdev part), adds the same
+  marker and logs `warning: harness guide ... cut` (#658).
 - All repositories of a Project must have the same owner.
 - An agent works only on its `spec.repo` in this release. One agent on all repositories of a project comes in a
   later release (#54).
