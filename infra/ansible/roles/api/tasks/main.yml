@@ -13,6 +13,8 @@
       - api_agents_source in ['api', 'git']
       - api_chat_idle_seconds | string is match('^[1-9][0-9]{0,5}$')
       - api_chat_retention_days | string is match('^[1-9][0-9]{0,4}$')
+      - api_chat_start_timeout_seconds | string is match('^[1-9][0-9]{0,4}$') and api_chat_start_timeout_seconds | int >= 60
+      - api_chat_reap_grace_seconds | string is match('^[1-9][0-9]{0,4}$') and api_chat_reap_grace_seconds | int >= 60
       - api_chat_max_sessions | string is match('^[0-9]{1,6}$')
       - api_chat_max_sessions_per_user | string is match('^[0-9]{1,6}$')
       - api_chat_models is sequence and api_chat_models is not string
@@ -22,7 +24,8 @@
     fail_msg: >-
       api.oidc_issuer must be https://, api.db_retention_days a positive number, api.max_agents and
       api.max_agents_per_user whole numbers 0 or more (0 = no limit), agents_source api or git, api.chat.idle_minutes and
-      api.chat.retention_days positive numbers, api.chat.max_sessions(_per_user) 0 or more, api.chat.models (opus, sonnet, haiku, fable or claude-<family>-...)
+      api.chat.retention_days positive numbers, api.chat.start_timeout_minutes and reap_grace_minutes 1 or more,
+      api.chat.max_sessions(_per_user) 0 or more, api.chat.models (opus, sonnet, haiku, fable or claude-<family>-...)
       and api.chat.efforts (low, medium, high, xhigh, max) lists (example.vars.yml)
     quiet: true
 
@@ -107,6 +110,8 @@
         CHAT_FORGE_IMAGE: "{{ api_chat_forge_image }}"
         CHAT_IDLE_SECONDS: "{{ api_chat_idle_seconds }}"
         CHAT_RETENTION_DAYS: "{{ api_chat_retention_days }}"
+        CHAT_START_TIMEOUT_SECONDS: "{{ api_chat_start_timeout_seconds }}"
+        CHAT_REAP_GRACE_SECONDS: "{{ api_chat_reap_grace_seconds }}"
         CHAT_MAX_SESSIONS: "{{ api_chat_max_sessions }}"
         CHAT_MAX_SESSIONS_PER_USER: "{{ api_chat_max_sessions_per_user }}"
         CHAT_MODELS: "{{ api_chat_models | join(',') }}"

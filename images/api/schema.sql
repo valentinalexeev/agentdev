@@ -112,6 +112,10 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
 	last_seq      bigint      NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chat_sessions_started ON chat_sessions (started_at DESC);
+-- #568: a person may remove an ended session from the console list. The row and its transcript stay (the events are
+-- append-only) until chat_prune(); the API hides a removed session from everyone.
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS removed_at timestamptz;
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS removed_by text NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS chat_events (
 	id        bigserial   PRIMARY KEY,

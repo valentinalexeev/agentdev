@@ -122,6 +122,9 @@ spec:
         - {name: CHAT_WORKER_IMAGE, value: "${CHAT_WORKER_IMAGE}"}
         - {name: CHAT_IDLE_SECONDS, value: "${CHAT_IDLE_SECONDS}"}
         - {name: CHAT_RETENTION_DAYS, value: "${CHAT_RETENTION_DAYS}"}
+        # #568: the reaper ends a session that did not start in this time and deletes the Jobs of ended sessions
+        - {name: CHAT_START_TIMEOUT_SECONDS, value: "${CHAT_START_TIMEOUT_SECONDS}"}
+        - {name: CHAT_REAP_GRACE_SECONDS, value: "${CHAT_REAP_GRACE_SECONDS}"}
         - {name: CHAT_MAX_SESSIONS, value: "${CHAT_MAX_SESSIONS}"}
         - {name: CHAT_MAX_SESSIONS_PER_USER, value: "${CHAT_MAX_SESSIONS_PER_USER}"}
         # #570: chat model and effort choices besides the agent's own (comma-separated; the API refuses other values)

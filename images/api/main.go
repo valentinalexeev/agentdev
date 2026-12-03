@@ -459,7 +459,9 @@ func chatFromEnv(ctx context.Context, wr *writer, agents *kubeAgents, events eve
 		newForgeIssues(os.Getenv("FORGE_URL"), os.Getenv("CHAT_ISSUE_TOKEN"), gh),
 		chatConfig{TokenKey: []byte(key), MaxTotal: envCount("CHAT_MAX_SESSIONS"), MaxPerUser: envCount("CHAT_MAX_SESSIONS_PER_USER"),
 			Retention: time.Duration(days) * 24 * time.Hour, Models: envChoices("CHAT_MODELS", modelChoiceOK),
-			Efforts: envChoices("CHAT_EFFORTS", effortChoiceOK)})
+			Efforts:      envChoices("CHAT_EFFORTS", effortChoiceOK),
+			StartTimeout: time.Duration(envInt("CHAT_START_TIMEOUT_SECONDS", 300)) * time.Second,
+			ReapGrace:    time.Duration(envInt("CHAT_REAP_GRACE_SECONDS", 120)) * time.Second})
 	c.resume()
 	log.Printf("chat sessions on (idle end %ds, transcripts %d days)", jc.IdleSeconds, days)
 	return c

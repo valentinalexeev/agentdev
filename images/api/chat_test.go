@@ -139,6 +139,9 @@ func (c *fakeChatCluster) SessionAddr(context.Context, string) (string, error) {
 func (c *fakeChatCluster) StopSession(_ context.Context, id string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if slicesContains(c.stopped, id) {
+		return errChatGone
+	}
 	c.stopped = append(c.stopped, id)
 	c.gone = true
 	return nil
@@ -543,4 +546,25 @@ func TestChatPrune(t *testing.T) {
 	if _, err := m.GetSession(context.Background(), "new"); err != nil {
 		t.Errorf("new session pruned")
 	}
+}
+
+func (c *fakeChatCluster) SessionJobs(context.Context) ([]chatJob, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := []chatJob{}
+	for _, s := range c.started {
+		if !slicesContains(c.stopped, s.ID) {
+			out = append(out, chatJob{ID: s.ID, Created: s.StartedAt})
+		}
+	}
+	return out, nil
+}
+
+func slicesContains(l []string, v string) bool {
+	for _, x := range l {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
