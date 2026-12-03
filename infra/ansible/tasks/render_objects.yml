@@ -158,7 +158,8 @@
     crd_paths: "{{ crd_files | map('regex_replace', '^', repo_root ~ '/images/operator/config/crd/') | list }}"
     crd_files: [agentdev.dev_agents.yaml, agentdev.dev_securityevents.yaml, agentdev.dev_approvals.yaml,
                 agentdev.dev_executors.yaml, agentdev.dev_executorruns.yaml, agentdev.dev_sshtargets.yaml,
-                agentdev.dev_projectsecrets.yaml, agentdev.dev_mcpprojects.yaml]
+                agentdev.dev_projectsecrets.yaml, agentdev.dev_mcpprojects.yaml,
+                agentdev.dev_projects.yaml]
     router_docs: "{{ lookup('ansible.builtin.template', 'templates/render.j2', template_vars=vars_router) | from_yaml_all | list }}"
     vars_router:
       src: "{{ repo_root }}/manifests/router.yaml.tmpl"
