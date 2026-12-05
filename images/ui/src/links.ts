@@ -2,7 +2,7 @@
 // as a link only when it is a plain http(s) URL on the configured forge host of that forge kind; anything else
 // (javascript:, data:, protocol-relative //, credentials in the URL, another host) is shown as text.
 // The forge hosts come from /config.json (forgeUrls, from the pod's FORGE_GITEA_URL and FORGE_GITHUB_URL).
-export type ForgeUrls = Partial<Record<'gitea' | 'github', string>>
+type ForgeUrls = Partial<Record<'gitea' | 'github', string>>
 
 let configured: ForgeUrls = {}
 
