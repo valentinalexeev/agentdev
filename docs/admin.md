@@ -2840,6 +2840,33 @@ Ansible role `api` installs the API when `instance.yml` sets `api.oidc_issuer` (
 NOTE: `SECURITY_RETENTION_DAYS` is for the `SecurityEvent` objects in the cluster. `SECURITY_DB_RETENTION_DAYS` is
 for the rows in Postgres. The API cannot change the database retention.
 
+## API egress
+
+The management API (`agentdev-api`) has a default-deny egress NetworkPolicy (#403, docs/security.md R142). It is on
+by default. The API can connect only to:
+
+- DNS, the Kubernetes API server, `platform-db`, the authentik server, `claude-proxy` and the console chat pods;
+- an in-cluster Gitea (kind);
+- the public hosts that the instance values name: an external OIDC issuer (`api.oidc_discovery_url` or
+  `api.oidc_issuer`), `forge_url` (Gitea) or the GitHub API (`github_url`), `security.siem.webhook_url`,
+  `security.siem.syslog_addr`, `security.siem.otlp_url`, the Web Push `notifications.push_hosts`, and Secret Manager
+  when project secrets are on.
+
+With `platform.egress.fqdn: gke`, an FQDNNetworkPolicy allows each host on its port only. With `fqdn: none` (kind),
+the policy `agentdev-api-egress-web` allows any public address on these ports.
+
+### Add a target of the API
+
+If the API must reach a host that is not in the instance values (for example a SIEM host that is only in the Secret
+Manager secret `sm_security_siem`), add it as `host:port`:
+
+```yaml
+api:
+  egress_extra: ["siem.example.com:6514"]
+```
+
+To turn the policy off (not recommended), set `api.egress_policy: false`. The playbook then removes the policies.
+
 ## Egress allow-list
 
 The agents can connect to the internet only through the egress proxy (`egress-proxy`, #65). The proxy lets an agent
