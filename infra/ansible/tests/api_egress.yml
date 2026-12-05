@@ -178,7 +178,9 @@
     - name: The web policy has 443
       ansible.builtin.assert:
         that:
-          - "(api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | first).spec.egress[0].ports == [{'port': 443, 'protocol': 'TCP'}]"
+          - "web.spec.egress[0].ports == [{'port': 443, 'protocol': 'TCP'}]"
+      vars:
+        web: "{{ api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | first }}"
 
     - name: Without a Google issuer no Google sign-in host is added
       ansible.builtin.assert:
