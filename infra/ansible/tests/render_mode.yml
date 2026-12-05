@@ -49,8 +49,13 @@
           - docs.gke | selectattr('kind', 'equalto', 'Secret') | list | length == 0
           - docs.none | selectattr('kind', 'equalto', 'Secret') | list | length == 0
           - docs.gke | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | map(attribute='metadata.name') | sort
-            == ['claude-proxy', 'egress-proxy', 'executor-egress-proxy']
+            == ['agentdev-api-egress', 'claude-proxy', 'egress-proxy', 'executor-egress-proxy']
           - docs.none | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | list | length == 0
+          # #403: the API egress policy is on by default in render mode (GitOps), named hosts only on GKE
+          - docs.gke | selectattr('metadata.name', 'equalto', 'agentdev-api-egress') | list | length == 2
+          - docs.gke | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | list | length == 0
+          - docs.none | selectattr('metadata.name', 'equalto', 'agentdev-api-egress') | list | length == 1
+          - docs.none | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | list | length == 1
           - docs.none | selectattr('metadata.name', 'equalto', 'egress-proxy-web') | list | length == 1
           - docs.none | selectattr('metadata.name', 'equalto', 'executor-egress-proxy-web') | list | length == 1
           - docs.gke | selectattr('metadata.name', 'equalto', 'egress-proxy-web') | list | length == 0

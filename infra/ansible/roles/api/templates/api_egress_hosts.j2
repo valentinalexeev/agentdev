@@ -1,0 +1,65 @@
+{#- Public egress targets of the API (#403), from the instance values. Output (YAML):
+      fqdn:      FQDNNetworkPolicy egress rules (names, ports) for GKE
+      web_ports: the ports of agentdev-api-egress-web (any public address) when FQDN policies are off
+      metadata:  the API needs the GKE metadata server (Secret Manager token for project secrets)
+    A URL with a host in the cluster (*.svc, *.cluster.local, a plain service name) adds nothing here: the in-cluster
+    rules of manifests/api-egress.yaml.tmpl cover authentik and Gitea; api.egress_extra adds anything else. -#}
+{%- set rules = [] -%}
+{%- macro add(host, port) -%}
+{%-   set h = host | lower -%}
+{%-   if h and not (h is match('.*[.](svc|cluster[.]local)$') or '.' not in h or h is match('^[0-9.]+$')) -%}
+{%-     set _ = rules.append({'host': h, 'port': port | int}) -%}
+{%-   endif -%}
+{%- endmacro -%}
+{%- macro add_url(u) -%}
+{%-   if u and u is match('^https?://') -%}
+{%-     set p = u | urlsplit -%}
+{{-     add(p.hostname, p.port or (443 if p.scheme == 'https' else 80)) -}}
+{%-   endif -%}
+{%- endmacro -%}
+{#- OIDC discovery and keys: the discovery URL (an external issuer; in-cluster authentik is skipped) -#}
+{{- add_url(api_oidc_discovery_url | trim) -}}
+{#- the discovery document can name jwks_uri, token and userinfo endpoints on other hosts. No fetch at render time:
+    the static list of a well-known issuer (Google sign-in), plus api.egress_extra_hosts for any other IdP -#}
+{%- set oidc_hosts = [api_oidc_discovery_url | trim, api_oidc_issuer | default('') | trim]
+                     | select('match', '^https?://') | map('urlsplit', 'hostname') | map('lower') | list -%}
+{%- if 'accounts.google.com' in oidc_hosts -%}
+{%-   for h in api_egress_google_oidc_hosts -%}{{- add(h, 443) -}}{%- endfor -%}
+{%- endif -%}
+{#- forge: Gitea API (FORGE_URL) and, for GitHub, the API host (GHES: its own host) -#}
+{{- add_url(api_forge_url | trim) -}}
+{%- if api_github -%}
+{%-   set gh = api_github_url | trim -%}
+{%-   if gh | urlsplit('hostname') == 'github.com' -%}{{- add('api.github.com', 443) -}}{%- else -%}{{- add_url(gh) -}}{%- endif -%}
+{%- endif -%}
+{#- SIEM outputs (security.siem.*) -#}
+{%- set siem = (security | default({})).siem | default({}) -%}
+{{- add_url(siem.webhook_url | default('')) -}}
+{{- add_url(siem.otlp_url | default('')) -}}
+{%- if siem.syslog_addr | default('') is match('^[^:]+:[0-9]{1,5}$') -%}
+{{-   add(siem.syslog_addr.split(':')[0], siem.syslog_addr.split(':')[1]) -}}
+{%- endif -%}
+{#- Web Push services (#347): the channel's allowedHosts, on 443 -#}
+{%- if 'webpush' in api_notify_channels -%}
+{%-   for h in api_notify_push_hosts -%}{{- add(h, 443) -}}{%- endfor -%}
+{%- endif -%}
+{#- project secrets on GKE (#202): Secret Manager REST and the metadata server token -#}
+{%- set sm = project_secrets_enabled | default(false) | bool -%}
+{%- if sm -%}{{- add('secretmanager.googleapis.com', 443) -}}{%- endif -%}
+{#- admin additions: FQDNs on 443 (validated in tasks/egress.yml) and host:port strings -#}
+{%- for h in api_egress_extra_hosts -%}{{- add(h | string, 443) -}}{%- endfor -%}
+{%- for e in api_egress_extra -%}
+{%-   if e is not match('^[a-z0-9*]([-a-z0-9.*]*[a-z0-9])?:[0-9]{1,5}$') -%}{{ undefined_api_egress_extra | mandatory('api.egress_extra: host:port, not ' ~ e) }}{%- endif -%}
+{{-   add(e.split(':')[0], e.split(':')[1]) -}}
+{%- endfor -%}
+{%- set fqdn = [] -%}
+{%- for port in rules | map(attribute='port') | unique | sort -%}
+{%-   set m = [] -%}
+{%-   for r in rules | selectattr('port', 'equalto', port) | map(attribute='host') | unique | sort -%}
+{%-     set _ = m.append({'pattern': r} if '*' in r else {'name': r}) -%}
+{%-   endfor -%}
+{%-   set _ = fqdn.append({'matches': m, 'ports': [{'protocol': 'TCP', 'port': port}]}) -%}
+{%- endfor -%}
+{%- set ports = [] -%}
+{%- for port in rules | map(attribute='port') | unique | sort -%}{%- set _ = ports.append({'port': port, 'protocol': 'TCP'}) -%}{%- endfor -%}
+{{ {'fqdn': fqdn, 'web_ports': ports, 'metadata': sm} | to_json }}

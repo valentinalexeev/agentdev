@@ -1,0 +1,38 @@
+# Egress of the management API (#403), namespace ${PLATFORM_NS}. Rendered by the role api (tasks/egress.yml) on kind,
+# on GKE and in render mode (GitOps). Default deny: the API pod reaches only what images/api calls (docs/security.md
+# R142). Enforced on GKE (Dataplane V2); on kind it depends on the CNI (R30). The public part (forge, GitHub, an
+# external OIDC issuer, SIEM outputs, Web Push services, Secret Manager) is a second object of the role: an
+# FQDNNetworkPolicy with the host names on GKE (platform.egress.fqdn gke), else agentdev-api-egress-web (any public
+# address on the listed ports). The API itself checks the push hosts (#347) and refuses private push addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: agentdev-api-egress, namespace: ${PLATFORM_NS}}
+spec:
+  podSelector: {matchLabels: {app: agentdev-api}}
+  policyTypes: [Egress]
+  egress:
+  # DNS only (port 53): kube-dns, and the NodeLocal DNSCache (GKE, #163): its pods and its link-local address
+  - to:
+    - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: kube-dns}}}
+    - {namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}, podSelector: {matchLabels: {k8s-app: node-local-dns}}}
+    - {ipBlock: {cidr: 169.254.20.10/32}}
+    ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+  # the API server (agents, approvals, chat Jobs, TokenReview, platform status): only Service default/kubernetes
+  - to: ${KUBE_API_EGRESS}
+    ports: [{port: 443}, {port: 6443}]
+  # Postgres (security events, audit, chat sessions, notifications; DATABASE_URL platform-db:5432)
+  - to: [{podSelector: {matchLabels: {app: platform-db}}}]
+    ports: [{port: 5432}]
+  # authentik in the cluster: OIDC discovery and keys (OIDC_DISCOVERY_URL, http on the server pod port 9000)
+  - to: [{podSelector: {matchLabels: {app.kubernetes.io/name: authentik, app.kubernetes.io/component: server}}}]
+    ports: [{port: 9000}]
+  # Claude proxy /status (CLAUDE_PROXY_STATUS_URL: budgets and model prices for the UI)
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${AGENTS_NS}}}, podSelector: {matchLabels: {app: claude-proxy}}}]
+    ports: [{port: 8080}]
+  # console chat sessions (#346): the session server of the API's own chat pods
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${AGENTS_NS}}}, podSelector: {matchLabels: {app: agent-chat, agentdev/console: "true"}}}]
+    ports: [{port: 7681}]
+  # in-cluster Gitea (kind; FORGE_URL http://gitea.<ns>.svc:3000): permission checks, jobs, approvals, chat issues.
+  # The API calls the forge directly, not through the egress proxy (no HTTPS_PROXY in the API pod).
+  - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ${FORGE_NS}}}, podSelector: {matchLabels: {app: gitea}}}]
+    ports: [{port: 3000}]

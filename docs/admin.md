@@ -2840,6 +2840,49 @@ Ansible role `api` installs the API when `instance.yml` sets `api.oidc_issuer` (
 NOTE: `SECURITY_RETENTION_DAYS` is for the `SecurityEvent` objects in the cluster. `SECURITY_DB_RETENTION_DAYS` is
 for the rows in Postgres. The API cannot change the database retention.
 
+## API egress
+
+The management API (`agentdev-api`) has a default-deny egress NetworkPolicy (#403, docs/security.md R142). It is on
+by default. The API can connect only to:
+
+- DNS, the Kubernetes API server, `platform-db`, the authentik server, `claude-proxy` and the console chat pods;
+- an in-cluster Gitea (kind);
+- the public hosts that the instance values name: an external OIDC issuer (`api.oidc_discovery_url` or
+  `api.oidc_issuer`), `forge_url` (Gitea) or the GitHub API (`github_url`), `security.siem.webhook_url`,
+  `security.siem.syslog_addr`, `security.siem.otlp_url`, the Web Push `notifications.push_hosts`, and Secret Manager
+  when project secrets are on.
+
+With `platform.egress.fqdn: gke`, an FQDNNetworkPolicy allows each host on its port only. With `fqdn: none` (kind),
+the policy `agentdev-api-egress-web` allows any public address on these ports.
+
+### Add a target of the API
+
+If the API must reach a host that is not in the instance values (for example a SIEM host that is only in the Secret
+Manager secret `sm_security_siem`), add it as `host:port`:
+
+```yaml
+api:
+  egress_extra: ["siem.example.com:6514"]
+```
+
+### External identity provider
+
+The playbook does not fetch the OIDC discovery document. It allows the issuer host (or the host of
+`api.oidc_discovery_url`). The API also calls the `jwks_uri` (token keys) and the `userinfo_endpoint` from that
+document, and they can be on other hosts. For Google sign-in (issuer `https://accounts.google.com`) the playbook adds
+`accounts.google.com`, `oauth2.googleapis.com`, `www.googleapis.com` and `openidconnect.googleapis.com` itself. If you
+use another external IdP whose endpoints are on other hosts, add them to `api.egress_extra_hosts` (FQDNs, port 443).
+Otherwise login fails after the upgrade:
+
+```yaml
+api:
+  egress_extra_hosts: [login.idp.example.com, keys.idp.example.com]
+```
+
+Check the hosts with `curl -s <issuer>/.well-known/openid-configuration | jq -r '.jwks_uri, .userinfo_endpoint'`.
+
+To turn the policy off (not recommended), set `api.egress_policy: false`. The playbook then removes the policies.
+
 ## Egress allow-list
 
 The agents can connect to the internet only through the egress proxy (`egress-proxy`, #65). The proxy lets an agent
@@ -4175,7 +4218,7 @@ The render reads the cluster facts from the instance values in `platform`:
 | `platform.ingress.gateway_api` | the cluster serves the Gateway API (necessary for `ingress.mode: gateway`) | `terraform output platform` |
 | `platform.ingress.certificate_domains` | the domains of the managed certificate; `ingress.auth_host` must be one of them | `terraform output platform` |
 | `platform.kube_version` | the Kubernetes minor version of the cluster, for `helm template` | `terraform output platform` |
-| `platform.kube_api_ips` | the addresses of Service `default/kubernetes`, for the Claude proxy NetworkPolicy | `terraform output platform` |
+| `platform.kube_api_ips` | the addresses of Service `default/kubernetes`, for the Claude proxy and API egress (#403) NetworkPolicies | `terraform output platform` |
 
 1. Apply `infra/terraform` with an agentdev release that contains #384.
 2. Copy `terraform output platform` into `platform` of `ansible/instance.yml`.

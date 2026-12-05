@@ -114,3 +114,21 @@ api_agents_ns_definition: {apiVersion: v1, kind: Namespace, metadata: {name: "{{
 # #381: secrets_mode external reads no secret value (ExternalSecrets, templates/externalsecrets.j2). The role password
 # of agentdev_api is then set by the db-init Job (#382), and the VAPID pair must exist in Secret Manager (docs/admin.md).
 api_playbook_secrets: "{{ secrets_mode | default('playbook') == 'playbook' or api_secret_source == 'files' }}"
+# Egress NetworkPolicy of the API (#403, docs/security.md R142). On by default: DNS, the API server, platform-db,
+# authentik, claude-proxy, the chat session pods and an in-cluster Gitea, plus the public hosts the instance values
+# name (external OIDC issuer, forge or GitHub API, security.siem.*, Web Push hosts, Secret Manager). With
+# platform.egress.fqdn gke an FQDNNetworkPolicy names them; otherwise any public address on their ports.
+# api.egress_extra: more host:port targets (for example a SIEM host that is only in the Secret sm_security_siem).
+api_egress: "{{ api.egress_policy | default(true) | bool }}"
+api_egress_extra: "{{ api.egress_extra | default([]) }}"
+# api.egress_extra_hosts: more FQDNs on 443, for an external IdP whose jwks_uri, token or userinfo endpoint is on
+# another host than its issuer. The playbook does not fetch discovery documents.
+api_egress_extra_hosts: "{{ api.egress_extra_hosts | default([]) }}"
+# Google sign-in (issuer accounts.google.com): discovery, token, JWKS and userinfo hosts, added automatically
+api_egress_google_oidc_hosts: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com, openidconnect.googleapis.com]
+api_egress_forge_ns: "{{ api_forge_ns }}"
+api_egress_fqdn: >-
+  {{ (((platform | default({})).egress | default({})).fqdn | default('gke' if egress_fqdn_policy | default(false) | bool else 'none'))
+     | string }}
+# the API server addresses: platform.kube_api_ips (render mode, GKE) or read from the cluster by tasks/main.yml
+api_egress_kube_api_ips: "{{ (platform | default({})).kube_api_ips | default(api_kube_api_ips_read | default([])) }}"
