@@ -1,0 +1,79 @@
+---
+# Egress of the management API (#403): the objects of manifests/api-egress.yaml.tmpl plus the public part, as the
+# fact api_egress_objects. Used by tasks/main.yml (apply, kind and GKE) and tasks/render.yml (GitOps). No cluster
+# access here: the caller passes the API server addresses (api_egress_kube_api_ips).
+#
+# Outbound calls of images/api and where they are allowed (docs/security.md R142):
+#   DNS                                   kube-dns / NodeLocal DNSCache, port 53
+#   Kubernetes API (client-go)            Service default/kubernetes, 443/6443
+#   Postgres (DATABASE_URL)               pods app=platform-db, 5432
+#   OIDC discovery and keys               authentik server pods, 9000; an external issuer: its host (public part)
+#   Claude proxy /status                  claude-proxy pods, 8080
+#   console chat session servers          agent-chat pods, 7681
+#   forge API (FORGE_URL)                 in-cluster Gitea pods, 3000; an external Gitea: its host (public part)
+#   GitHub API (GITHUB_URL / App)         api.github.com or the GHES host (public part)
+#   SIEM webhook, syslog TLS, OTLP        security.siem.* hosts and ports (public part)
+#   Web Push services (#347)              notifications.push_hosts, 443 (public part)
+#   Secret Manager (project secrets)      secretmanager.googleapis.com 443 and the GKE metadata server
+- name: API egress targets
+  ansible.builtin.set_fact:
+    api_egress_public: "{{ lookup('ansible.builtin.template', 'api_egress_hosts.j2') | from_yaml }}"
+  when: api_egress | bool
+
+- name: Check the API egress inputs
+  ansible.builtin.assert:
+    that:
+      - api_egress_kube_api_ips | length > 0
+      - api_egress_fqdn in ['gke', 'none']
+    fail_msg: >-
+      The API egress policy (#403, api.egress_policy, default true) needs the API server addresses
+      (platform.kube_api_ips from `terraform output platform`) and platform.egress.fqdn gke or none.
+      Set them, or set api.egress_policy: false (docs/admin.md, "API egress").
+    quiet: true
+  when: api_egress | bool
+
+- name: API egress objects
+  ansible.builtin.set_fact:
+    api_egress_objects: >-
+      {{ ((lookup('ansible.builtin.template', repo_root ~ '/infra/ansible/templates/render.j2', template_vars=api_egress_render) | from_yaml_all | list)
+          + ([{'apiVersion': 'networking.gke.io/v1alpha1', 'kind': 'FQDNNetworkPolicy',
+               'metadata': {'name': 'agentdev-api-egress', 'namespace': platform_ns},
+               'spec': {'podSelector': {'matchLabels': {'app': 'agentdev-api'}},
+                        'egress': api_egress_public.fqdn}}]
+             if api_egress_fqdn == 'gke' and api_egress_public.fqdn | length > 0 else [])
+          + ([{'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy',
+               'metadata': {'name': 'agentdev-api-egress-web', 'namespace': platform_ns},
+               'spec': {'podSelector': {'matchLabels': {'app': 'agentdev-api'}}, 'policyTypes': ['Egress'],
+                        'egress': [{'to': [{'ipBlock': {'cidr': '0.0.0.0/0',
+                                                        'except': ['10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16',
+                                                                   '172.16.0.0/12', '192.168.0.0/16']}}],
+                                    'ports': api_egress_public.web_ports}]}}]
+             if api_egress_fqdn == 'none' and api_egress_public.web_ports | length > 0 else [])
+          + ([{'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy',
+               'metadata': {'name': 'agentdev-api-egress-metadata', 'namespace': platform_ns},
+               'spec': {'podSelector': {'matchLabels': {'app': 'agentdev-api'}}, 'policyTypes': ['Egress'],
+                        'egress': [{'to': [{'ipBlock': {'cidr': '169.254.169.254/32'}}],
+                                    'ports': [{'port': 80, 'protocol': 'TCP'}, {'port': 8080, 'protocol': 'TCP'}]},
+                                   {'to': [{'ipBlock': {'cidr': '169.254.169.252/32'}}],
+                                    'ports': [{'port': 987, 'protocol': 'TCP'}, {'port': 988, 'protocol': 'TCP'}]}]}}]
+             if api_egress_public.metadata else []))
+         if api_egress | bool else [] }}
+    # (an empty ports list would allow every port, so no web policy without a public target)
+    # objects of an earlier run that this run does not keep (FQDN mode changed, policy turned off)
+    api_egress_absent: >-
+      {{ ([{'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'name': 'agentdev-api-egress'}] if not api_egress | bool else [])
+         + ([{'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'name': 'agentdev-api-egress-web'}]
+            if not api_egress | bool or api_egress_fqdn != 'none' or api_egress_public.web_ports | length == 0 else [])
+         + ([{'apiVersion': 'networking.k8s.io/v1', 'kind': 'NetworkPolicy', 'name': 'agentdev-api-egress-metadata'}]
+            if not api_egress | bool or not api_egress_public.metadata | default(false) else []) }}
+  vars:
+    api_egress_render:
+      src: "{{ repo_root }}/manifests/api-egress.yaml.tmpl"
+      values:
+        PLATFORM_NS: "{{ platform_ns }}"
+        AGENTS_NS: "{{ agents_ns }}"
+        FORGE_NS: "{{ api_egress_forge_ns }}"
+        KUBE_API_EGRESS: >-
+          {{ lookup('ansible.builtin.template', repo_root ~ '/infra/ansible/templates/kube-api-egress.j2', template_vars={'kube_api_ips': api_egress_kube_api_ips})
+             | trim if api_egress | bool else '' }}
+      replace: []

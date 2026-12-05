@@ -73,6 +73,28 @@
   register: api_values_ns
   when: api_secrets_values_ns | length > 0
 
+# #403: the egress policy names the API server; read its addresses when platform.kube_api_ips is not set (kind)
+- name: API server addresses (Service default/kubernetes) for the API egress
+  kubernetes.core.k8s_info:
+    context: "{{ kube_context }}"
+    kind: "{{ item }}"
+    namespace: default
+    name: kubernetes
+  loop: [Service, Endpoints]
+  register: api_kube_api
+  when: api_egress | bool and (platform | default({})).kube_api_ips is not defined
+
+- name: API server addresses as a list
+  ansible.builtin.set_fact:
+    api_kube_api_ips_read: >-
+      {{ ((api_kube_api.results[0].resources | default([]))[:1] | map(attribute='spec.clusterIP') | list)
+         + ((api_kube_api.results[1].resources | default([])) | map(attribute='subsets', default=[]) | flatten
+            | map(attribute='addresses', default=[]) | flatten | map(attribute='ip') | list) }}
+  when: api_kube_api.results is defined and api_kube_api.results | length > 0 and api_kube_api.results[0].resources is defined
+
+- name: API egress objects (#403)
+  ansible.builtin.include_tasks: egress.yml
+
 - name: API Deployment, Service, RBAC and NetworkPolicies
   kubernetes.core.k8s:
     context: "{{ kube_context }}"
@@ -114,6 +136,29 @@
         NOTIFY_CHANNELS: "{{ api_notify_channels | join(',') }}"
       replace: []
   register: api_applied
+
+# #403: after the Deployment, so a first install has the API before its egress is narrowed; every later run applies both
+- name: API egress NetworkPolicies (#403)
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    definition: "{{ api_egress_objects }}"
+  when: api_egress_objects | length > 0
+
+- name: Remove API egress objects this run does not keep
+  kubernetes.core.k8s:
+    context: "{{ kube_context }}"
+    state: absent
+    api_version: "{{ item.apiVersion }}"
+    kind: NetworkPolicy
+    namespace: "{{ platform_ns }}"
+    name: "{{ item.name }}"
+  loop: "{{ api_egress_absent }}"
+  loop_control: {label: "{{ item.name }}"}
+
+- name: API egress FQDN policy is off (platform.egress.fqdn none)
+  ansible.builtin.debug:
+    msg: "FQDNNetworkPolicy is off: the API may reach any public address on the ports of its targets (docs/security.md R142)"
+  when: api_egress | bool and api_egress_fqdn != 'gke'
 
 # a new local image on kind keeps its tag, so it also needs a restart.
 # a changed Secret does not change the pod template, and the apply may have changed only a Service, RBAC or a

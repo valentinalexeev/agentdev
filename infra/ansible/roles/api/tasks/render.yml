@@ -36,6 +36,9 @@
     db_init_files: "{{ api_db_init_files }}"
     db_init_env: "{{ api_db_init_env }}"
 
+- name: API egress objects (#403, platform.kube_api_ips)
+  ansible.builtin.include_tasks: egress.yml
+
 - name: Render the API objects
   ansible.builtin.set_fact:
     api_objects:
@@ -45,6 +48,7 @@
       api_ui: >-
         {{ (lookup('ansible.builtin.template', 'templates/render.j2', template_vars=ui_render) | from_yaml_all | list)
            if api_ui | bool else [] }}
+      api_egress: "{{ api_egress_objects }}"
       api_notify: >-
         {{ [{'apiVersion': 'agentdev.dev/v1alpha1', 'kind': 'NotificationChannel',
              'metadata': {'name': 'webpush', 'namespace': platform_ns},
