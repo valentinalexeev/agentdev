@@ -97,6 +97,8 @@
         OIDC_ISSUER: "{{ api_oidc_issuer }}"
         OIDC_CLIENT_ID: "{{ api_oidc_client_id }}"
         OIDC_SCOPES: "{{ api_ui_oidc_scopes }}"
+        FORGE_GITEA_URL: "{{ api_ui_forge_gitea_url }}"
+        FORGE_GITHUB_URL: "{{ api_github_url }}"
       replace: []
 
 # secrets_mode external (#457): the ExternalSecret specs of tasks/main.yml, rendered by render.yml

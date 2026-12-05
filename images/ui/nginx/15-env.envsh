@@ -12,3 +12,7 @@ export OIDC_ISSUER_JSON OIDC_CLIENT_ID_JSON OIDC_SCOPES_JSON
 OIDC_ISSUER_JSON=$(json "${OIDC_ISSUER:-}")
 OIDC_CLIENT_ID_JSON=$(json "${OIDC_CLIENT_ID:-agentdev}")
 OIDC_SCOPES_JSON=$(json "${OIDC_SCOPES:-openid profile email forge}")
+# forge web URLs (#413): the UI renders issue and PR links only on these hosts (src/links.ts)
+export FORGE_GITEA_URL_JSON FORGE_GITHUB_URL_JSON
+FORGE_GITEA_URL_JSON=$(json "${FORGE_GITEA_URL:-}")
+FORGE_GITHUB_URL_JSON=$(json "${FORGE_GITHUB_URL:-https://github.com}")

@@ -260,6 +260,7 @@
         api_kind_cluster: "{{ kind_cluster_name }}"
         api_ui_image: agentdev-ui:dev
         api_oidc_issuer: https://localhost:9443/application/o/agentdev/
+        api_ui_forge_gitea_url: "{{ kind_forge_url }}"   # Gitea's ROOT_URL: the host of its issue and PR links (#413)
       tags: [ui, never]
 
     # Destructive: tagged never, so a plain run or any other tag never deletes. Only --tags teardown runs it.

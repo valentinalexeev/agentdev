@@ -10,6 +10,7 @@ import { ago, outcomeText, runLogHash, short } from './format'
 import { AgentTag, Empty, PageHead } from './ui'
 import { useData } from './useData'
 import { useStoredChoice } from './stored'
+import { forgeHref } from './links'
 
 const COLS: [JobPhase, string, string][] = [['queued', 'Plan', 'agent'], ['build', 'Build', 'agent'], ['review', 'Review', 'your turn'], ['done', 'Done', 'finished']]
 const STEP: Record<JobPhase, string> = { queued: 'plan', build: 'build', review: 'review', done: 'done' }
@@ -28,6 +29,8 @@ function setHash(agent: string, repo: string) {
 function Card({ j, blocked, now }: { j: Job; blocked: string; now: number }) {
   const ci = COLS.findIndex(([p]) => p === j.phase)
   const out = outcomeText(j)
+  const issueHref = forgeHref(j.url, j.forge)
+  const prHref = forgeHref(j.prUrl, j.forge)
   const failed = j.phase === 'done' && j.outcome !== 'merged'
   return (
     <article className={`agd-card ${j.phase === 'review' ? 'agd-card-review' : ''} ${blocked ? 'agd-card-blocked' : ''}`}>
@@ -44,9 +47,9 @@ function Card({ j, blocked, now }: { j: Job; blocked: string; now: number }) {
       {blocked && <p className="agd-card-note">{blocked}</p>}
       {out && <p className="agd-card-note" style={failed ? { color: 'var(--danger)' } : undefined}>Outcome: {out}</p>}
       <p className="agd-card-note">
-        {j.url && <a className="agd-link" href={j.url} target="_blank" rel="noreferrer noopener">Issue</a>}
-        {j.url && j.prUrl && ' · '}
-        {j.prUrl && <a className="agd-link" href={j.prUrl} target="_blank" rel="noreferrer noopener">Pull request</a>}
+        {issueHref && <a className="agd-link" href={issueHref} target="_blank" rel="noreferrer noopener">Issue</a>}
+        {issueHref && prHref && ' · '}
+        {prHref && <a className="agd-link" href={prHref} target="_blank" rel="noreferrer noopener">Pull request</a>}
         {' · '}<a className="agd-link" href={runLogHash(j)}>Run log</a>
         {' · '}updated {ago(Date.parse(j.updated), now)}
       </p>
@@ -115,7 +118,7 @@ function Matrix({ jobs, blockedOf, now }: { jobs: Job[]; blockedOf: (j: Job) => 
               <tbody>
                 {review.slice(0, all ? undefined : 8).map((j) => (
                   <tr key={j.id}>
-                    <td>{j.prUrl ? <a className="agd-link" href={j.prUrl} target="_blank" rel="noreferrer noopener">PR #{j.pr}</a> : `PR #${j.pr ?? '?'}`} {j.title}</td>
+                    <td>{forgeHref(j.prUrl, j.forge) ? <a className="agd-link" href={forgeHref(j.prUrl, j.forge)} target="_blank" rel="noreferrer noopener">PR #{j.pr}</a> : `PR #${j.pr ?? '?'}`} {j.title}</td>
                     <td><AgentTag name={j.agent} /></td>
                     <td className="agd-hide-phone agd-code">{short(j.repo)}</td>
                     <td className="agd-num">{ago(Date.parse(j.updated), now).replace(' ago', '')}</td>
@@ -140,8 +143,8 @@ function List({ jobs, blockedOf, now }: { jobs: Job[]; blockedOf: (j: Job) => st
         <tbody>
           {jobs.map((j) => (
             <tr key={j.id}>
-              <td>{j.url ? <a className="agd-link" href={j.url} target="_blank" rel="noreferrer noopener">#{j.issue ?? j.pr}</a> : `#${j.issue ?? j.pr}`} {j.title}
-                {j.prUrl && <> · <a className="agd-link" href={j.prUrl} target="_blank" rel="noreferrer noopener">PR #{j.pr}</a></>}
+              <td>{forgeHref(j.url, j.forge) ? <a className="agd-link" href={forgeHref(j.url, j.forge)} target="_blank" rel="noreferrer noopener">#{j.issue ?? j.pr}</a> : `#${j.issue ?? j.pr}`} {j.title}
+                {j.prUrl && <> · {forgeHref(j.prUrl, j.forge) ? <a className="agd-link" href={forgeHref(j.prUrl, j.forge)} target="_blank" rel="noreferrer noopener">PR #{j.pr}</a> : `PR #${j.pr}`}</>}
                 {' · '}<a className="agd-link" href={runLogHash(j)}>Run log</a></td>
               <td><AgentTag name={j.agent} /></td>
               <td>{blockedOf(j) ? <span className="agd-error">blocked</span> : STEP[j.phase]}{outcomeText(j) && <div className="agd-muted" style={{ fontSize: 13 }}>{outcomeText(j)}</div>}</td>
