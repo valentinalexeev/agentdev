@@ -18,9 +18,13 @@
     platform: {egress: {fqdn: gke}, kube_api_ips: [10.30.0.1, 172.16.0.2]}
     api: {oidc_issuer: "https://auth.example.com/application/o/agentdev/",
           oidc_discovery_url: "http://authentik-server.agentdev-platform.svc.cluster.local/application/o/agentdev/"}
+  pre_tasks:
+    - name: Load the api role defaults (include_tasks does not load them)
+      ansible.builtin.include_vars: ../roles/api/defaults/main.yml
+
   tasks:
     - name: Default (GitHub, in-cluster authentik, FQDN on)
-      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
 
     - name: Pick the objects
       ansible.builtin.set_fact:
@@ -51,7 +55,7 @@
           - api_egress_absent | map(attribute='name') | list == ['agentdev-api-egress-web', 'agentdev-api-egress-metadata']
 
     - name: External Gitea and issuer, SIEM, Web Push, project secrets, extra target
-      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
       vars:
         forge_kind: gitea
         forge_url: https://gitea.example.com
@@ -79,7 +83,7 @@
         rules: "{{ (api_egress_objects | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | first).spec.egress }}"
 
     - name: FQDN policies off (kind, platform.egress.fqdn none)
-      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
       vars:
         platform: {egress: {fqdn: none}, kube_api_ips: [10.96.0.1]}
         forge_kind: gitea
@@ -95,7 +99,7 @@
           - "'agentdev-api-egress-web' in api_egress_absent | map(attribute='name')"
 
     - name: FQDN off with a public target
-      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
       vars:
         platform: {egress: {fqdn: none}, kube_api_ips: [10.96.0.1]}
 
@@ -110,7 +114,7 @@
         web: "{{ api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | first }}"
 
     - name: Off (api.egress_policy false) renders nothing and removes the objects
-      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
       vars:
         api: {oidc_issuer: "https://auth.example.com/", egress_policy: false}
 
@@ -123,7 +127,7 @@
     - name: No API server address fails with a clear message
       block:
         - name: Render without addresses
-          ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+          ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
           vars:
             platform: {egress: {fqdn: gke}}
         - name: Not reached
@@ -136,7 +140,7 @@
     - name: A bad api.egress_extra fails
       block:
         - name: Render with a bad extra
-          ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+          ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
           vars:
             api: {oidc_issuer: "https://auth.example.com/", egress_extra: ["https://x.example.com"]}
         - name: Not reached

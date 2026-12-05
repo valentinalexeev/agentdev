@@ -17,7 +17,7 @@
 #   Secret Manager (project secrets)      secretmanager.googleapis.com 443 and the GKE metadata server
 - name: API egress targets
   ansible.builtin.set_fact:
-    api_egress_public: "{{ lookup('ansible.builtin.template', 'api_egress_hosts.j2') | from_yaml }}"
+    api_egress_public: "{{ lookup('ansible.builtin.template', repo_root ~ '/infra/ansible/roles/api/templates/api_egress_hosts.j2') | from_yaml }}"
   when: api_egress | bool
 
 - name: Check the API egress inputs
@@ -74,6 +74,7 @@
         AGENTS_NS: "{{ agents_ns }}"
         FORGE_NS: "{{ api_egress_forge_ns }}"
         KUBE_API_EGRESS: >-
-          {{ lookup('ansible.builtin.template', repo_root ~ '/infra/ansible/templates/kube-api-egress.j2', template_vars={'kube_api_ips': api_egress_kube_api_ips})
+          {{ lookup('ansible.builtin.template', repo_root ~ '/infra/ansible/templates/kube-api-egress.j2',
+                    template_vars={'kube_api_ips': api_egress_kube_api_ips})
              | trim if api_egress | bool else '' }}
       replace: []
