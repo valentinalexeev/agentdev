@@ -121,6 +121,11 @@ api_playbook_secrets: "{{ secrets_mode | default('playbook') == 'playbook' or ap
 # api.egress_extra: more host:port targets (for example a SIEM host that is only in the Secret sm_security_siem).
 api_egress: "{{ api.egress_policy | default(true) | bool }}"
 api_egress_extra: "{{ api.egress_extra | default([]) }}"
+# api.egress_extra_hosts: more FQDNs on 443, for an external IdP whose jwks_uri, token or userinfo endpoint is on
+# another host than its issuer. The playbook does not fetch discovery documents.
+api_egress_extra_hosts: "{{ api.egress_extra_hosts | default([]) }}"
+# Google sign-in (issuer accounts.google.com): discovery, token, JWKS and userinfo hosts, added automatically
+api_egress_google_oidc_hosts: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com, openidconnect.googleapis.com]
 api_egress_forge_ns: "{{ api_forge_ns }}"
 api_egress_fqdn: >-
   {{ (((platform | default({})).egress | default({})).fqdn | default('gke' if egress_fqdn_policy | default(false) | bool else 'none'))

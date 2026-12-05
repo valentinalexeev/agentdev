@@ -19,6 +19,13 @@
 {%- endmacro -%}
 {#- OIDC discovery and keys: the discovery URL (an external issuer; in-cluster authentik is skipped) -#}
 {{- add_url(api_oidc_discovery_url | trim) -}}
+{#- the discovery document can name jwks_uri, token and userinfo endpoints on other hosts. No fetch at render time:
+    the static list of a well-known issuer (Google sign-in), plus api.egress_extra_hosts for any other IdP -#}
+{%- set oidc_hosts = [api_oidc_discovery_url | trim, api_oidc_issuer | default('') | trim]
+                     | select('match', '^https?://') | map('urlsplit', 'hostname') | map('lower') | list -%}
+{%- if 'accounts.google.com' in oidc_hosts -%}
+{%-   for h in api_egress_google_oidc_hosts -%}{{- add(h, 443) -}}{%- endfor -%}
+{%- endif -%}
 {#- forge: Gitea API (FORGE_URL) and, for GitHub, the API host (GHES: its own host) -#}
 {{- add_url(api_forge_url | trim) -}}
 {%- if api_github -%}
@@ -39,7 +46,8 @@
 {#- project secrets on GKE (#202): Secret Manager REST and the metadata server token -#}
 {%- set sm = project_secrets_enabled | default(false) | bool -%}
 {%- if sm -%}{{- add('secretmanager.googleapis.com', 443) -}}{%- endif -%}
-{#- admin additions: host:port strings -#}
+{#- admin additions: FQDNs on 443 (validated in tasks/egress.yml) and host:port strings -#}
+{%- for h in api_egress_extra_hosts -%}{{- add(h | string, 443) -}}{%- endfor -%}
 {%- for e in api_egress_extra -%}
 {%-   if e is not match('^[a-z0-9*]([-a-z0-9.*]*[a-z0-9])?:[0-9]{1,5}$') -%}{{ undefined_api_egress_extra | mandatory('api.egress_extra: host:port, not ' ~ e) }}{%- endif -%}
 {{-   add(e.split(':')[0], e.split(':')[1]) -}}

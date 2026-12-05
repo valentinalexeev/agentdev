@@ -7,7 +7,8 @@
 #   DNS                                   kube-dns / NodeLocal DNSCache, port 53
 #   Kubernetes API (client-go)            Service default/kubernetes, 443/6443
 #   Postgres (DATABASE_URL)               pods app=platform-db, 5432
-#   OIDC discovery and keys               authentik server pods, 9000; an external issuer: its host (public part)
+#   OIDC discovery and keys               authentik server pods, 9000; an external issuer: its host (public part),
+#                                         Google sign-in: the static Google host list, others: api.egress_extra_hosts
 #   Claude proxy /status                  claude-proxy pods, 8080
 #   console chat session servers          agent-chat pods, 7681
 #   forge API (FORGE_URL)                 in-cluster Gitea pods, 3000; an external Gitea: its host (public part)
@@ -15,6 +16,18 @@
 #   SIEM webhook, syslog TLS, OTLP        security.siem.* hosts and ports (public part)
 #   Web Push services (#347)              notifications.push_hosts, 443 (public part)
 #   Secret Manager (project secrets)      secretmanager.googleapis.com 443 and the GKE metadata server
+- name: Check api.egress_extra_hosts
+  ansible.builtin.assert:
+    that:
+      - api_egress_extra_hosts is sequence and api_egress_extra_hosts is not string
+      - api_egress_extra_hosts | reject('string') | list | length == 0
+      - api_egress_extra_hosts | reject('match', '^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]{2,63}$') | list | length == 0
+    fail_msg: >-
+      api.egress_extra_hosts must be a list of lower-case FQDNs without scheme, port or path
+      (for example [www.googleapis.com]), not {{ api_egress_extra_hosts }}.
+    quiet: true
+  when: api_egress | bool
+
 - name: API egress targets
   ansible.builtin.set_fact:
     api_egress_public: "{{ lookup('ansible.builtin.template', repo_root ~ '/infra/ansible/roles/api/templates/api_egress_hosts.j2') | from_yaml }}"

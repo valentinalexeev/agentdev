@@ -19,5 +19,9 @@ FQDN policies the hosts are named; otherwise public addresses on their ports. ki
 1. If the API calls a host that is not in `instance.yml` (for example a SIEM address only in the Secret Manager
    secret `sm_security_siem`), add it as `api.egress_extra: ["host:port"]` before you upgrade. Otherwise the API
    cannot reach it.
-2. GitOps (render mode): set `platform.kube_api_ips` (`terraform output platform`). The render fails without it
-   while the policy is on.
+2. An external IdP whose `jwks_uri` or `userinfo_endpoint` is on another host than its issuer: add those hosts to
+   `api.egress_extra_hosts: [host, ...]` before you upgrade, or login fails. Google sign-in
+   (`accounts.google.com`) needs nothing: its hosts are added automatically.
+3. GitOps (render mode): set `platform.kube_api_ips` (`terraform output platform`). The render fails without it
+   while the policy is on. It is usually already set for `claude_proxy` (on by default), so
+   mostly installs with `claude_proxy` off are affected.

@@ -149,3 +149,51 @@
         - name: The message names the setting
           ansible.builtin.assert:
             that: ansible_failed_result.msg is search('api.egress_extra')
+
+    - name: Google sign-in issuer and extra IdP hosts (#669 review)
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
+      vars:
+        api: {oidc_issuer: "https://accounts.google.com", egress_extra_hosts: [login.idp.example.com, keys.idp.example.com]}
+
+    - name: All four Google hosts and the extra hosts are named on 443
+      ansible.builtin.assert:
+        that:
+          - google | difference(names) | length == 0
+          - "'login.idp.example.com' in names and 'keys.idp.example.com' in names"
+          - "'api.github.com' in names"
+      vars:
+        google: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com, openidconnect.googleapis.com]
+        rule443: "{{ (api_egress_objects | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | first).spec.egress
+                     | selectattr('ports', 'equalto', [{'protocol': 'TCP', 'port': 443}]) | first }}"
+        names: "{{ rule443.matches | map(attribute='name') | list }}"
+
+    - name: Google hosts also open 443 in the CIDR mode (FQDN off)
+      ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
+      vars:
+        platform: {egress: {fqdn: none}, kube_api_ips: [10.96.0.1]}
+        forge_kind: gitea
+        forge_url: http://gitea.forge.svc.cluster.local:3000
+        api: {oidc_issuer: "https://accounts.google.com", egress_extra_hosts: [keys.idp.example.com]}
+
+    - name: The web policy has 443
+      ansible.builtin.assert:
+        that:
+          - "(api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | first).spec.egress[0].ports == [{'port': 443, 'protocol': 'TCP'}]"
+
+    - name: Without a Google issuer no Google sign-in host is added
+      ansible.builtin.assert:
+        that:
+          - "'oauth2.googleapis.com' not in (fq[0].spec.egress | map(attribute='matches') | flatten | map(attribute='name', default='') | list)"
+
+    - name: A bad api.egress_extra_hosts entry fails
+      block:
+        - name: Render with a URL as a host
+          ansible.builtin.include_tasks: ../roles/api/tasks/egress.yml
+          vars:
+            api: {oidc_issuer: "https://auth.example.com/", egress_extra_hosts: ["https://keys.example.com/jwks"]}
+        - name: Not reached
+          ansible.builtin.fail: {msg: "accepted a bad egress_extra_hosts"}
+      rescue:
+        - name: The message names the setting
+          ansible.builtin.assert:
+            that: ansible_failed_result.msg is search('api.egress_extra_hosts')
