@@ -1,0 +1,147 @@
+# API egress NetworkPolicy (#403, docs/security.md R142): the role api renders a default-deny egress for the API pod
+# with the in-cluster targets, and the public targets of the instance values as an FQDN policy (GKE) or as ports on
+# public addresses (FQDN off). Run: ansible-playbook infra/ansible/tests/api_egress.yml
+- name: API egress policy (#403)
+  hosts: localhost
+  gather_facts: false
+  vars:
+    repo_root: "{{ playbook_dir }}/../../.."
+    image_registry: ghcr.io/example
+    image_tag: v0.0.0
+    platform_ns: agentdev-platform
+    agents_ns: coding-agents
+    platform_sm_prefix: platform-
+    sm_security_siem: security-siem
+    forge_kind: github
+    forge_url: https://api.github.com
+    egress_fqdn_policy: true
+    platform: {egress: {fqdn: gke}, kube_api_ips: [10.30.0.1, 172.16.0.2]}
+    api: {oidc_issuer: "https://auth.example.com/application/o/agentdev/",
+          oidc_discovery_url: "http://authentik-server.agentdev-platform.svc.cluster.local/application/o/agentdev/"}
+  tasks:
+    - name: Default (GitHub, in-cluster authentik, FQDN on)
+      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+
+    - name: Pick the objects
+      ansible.builtin.set_fact:
+        np: "{{ api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress') | selectattr('kind', 'equalto', 'NetworkPolicy') | first }}"
+        fq: "{{ api_egress_objects | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | list }}"
+
+    - name: Default deny with the in-cluster targets, GitHub API by name
+      ansible.builtin.assert:
+        that:
+          - np.spec.policyTypes == ['Egress']
+          - "np.spec.podSelector.matchLabels == {'app': 'agentdev-api'}"
+          - np.spec.egress | length == 7
+          # DNS, then the API server addresses only
+          - np.spec.egress[0].ports | map(attribute='port') | unique == [53]
+          - "np.spec.egress[1].to == [{'ipBlock': {'cidr': '10.30.0.1/32'}}, {'ipBlock': {'cidr': '172.16.0.2/32'}}]"
+          - "np.spec.egress[2].to[0].podSelector.matchLabels == {'app': 'platform-db'}"
+          - np.spec.egress[3].to[0].podSelector.matchLabels['app.kubernetes.io/name'] == 'authentik'
+          - "np.spec.egress[4].to[0].podSelector.matchLabels == {'app': 'claude-proxy'}"
+          - np.spec.egress[4].to[0].namespaceSelector.matchLabels['kubernetes.io/metadata.name'] == 'coding-agents'
+          - "np.spec.egress[5].ports == [{'port': 7681}]"
+          - np.spec.egress[6].to[0].namespaceSelector.matchLabels['kubernetes.io/metadata.name'] == 'forge'
+          # no rule without a peer or a port (that would allow everything)
+          - np.spec.egress | rejectattr('to', 'defined') | list | length == 0
+          - fq | length == 1
+          - "fq[0].spec.egress == [{'matches': [{'name': 'api.github.com'}], 'ports': [{'protocol': 'TCP', 'port': 443}]}]"
+          - api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | list | length == 0
+          - api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-metadata') | list | length == 0
+          - api_egress_absent | map(attribute='name') | list == ['agentdev-api-egress-web', 'agentdev-api-egress-metadata']
+
+    - name: External Gitea and issuer, SIEM, Web Push, project secrets, extra target
+      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      vars:
+        forge_kind: gitea
+        forge_url: https://gitea.example.com
+        api: {oidc_issuer: "https://id.example.com", egress_extra: ["ldap.example.com:636"]}
+        security: {siem: {webhook_url: "https://siem.example.com/hook", syslog_addr: "logs.example.com:6514",
+                          otlp_url: "https://otel.example.com:4318/v1/logs"}}
+        notifications: {channels: [webpush], subject: "mailto:a@example.com"}
+        secrets_mode: external
+        project_secrets: {reader_gsa: r@p.iam.gserviceaccount.com}
+        project_secrets_enabled: true
+
+    - name: Every public target is named with its port; metadata server for Secret Manager
+      ansible.builtin.assert:
+        that:
+          - (rules | map(attribute='ports') | map('first') | map(attribute='port') | list) == [443, 636, 4318, 6514]
+          - rules[0].matches | map(attribute='name', default='') | select | list == want443
+          - rules[0].matches | map(attribute='pattern', default='') | select | list == ['*.notify.windows.com', '*.push.apple.com']
+          - "rules[1].matches == [{'name': 'ldap.example.com'}]"
+          - "rules[2].matches == [{'name': 'otel.example.com'}]"
+          - "rules[3].matches == [{'name': 'logs.example.com'}]"
+          - api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-metadata') | list | length == 1
+      vars:
+        want443: [fcm.googleapis.com, gitea.example.com, id.example.com, secretmanager.googleapis.com, siem.example.com,
+                  updates.push.services.mozilla.com]
+        rules: "{{ (api_egress_objects | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | first).spec.egress }}"
+
+    - name: FQDN policies off (kind, platform.egress.fqdn none)
+      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      vars:
+        platform: {egress: {fqdn: none}, kube_api_ips: [10.96.0.1]}
+        forge_kind: gitea
+        forge_url: http://gitea.forge.svc.cluster.local:3000
+        api: {oidc_issuer: "https://localhost:9443/application/o/agentdev/",
+              oidc_discovery_url: "http://authentik-server.agentdev-platform.svc.cluster.local/application/o/agentdev/"}
+
+    - name: In-cluster targets only add nothing public, so there is no web policy (empty ports would allow all)
+      ansible.builtin.assert:
+        that:
+          - api_egress_objects | length == 1
+          - api_egress_objects[0].metadata.name == 'agentdev-api-egress'
+          - "'agentdev-api-egress-web' in api_egress_absent | map(attribute='name')"
+
+    - name: FQDN off with a public target
+      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      vars:
+        platform: {egress: {fqdn: none}, kube_api_ips: [10.96.0.1]}
+
+    - name: The web policy opens only public addresses on the needed port
+      ansible.builtin.assert:
+        that:
+          - "web.spec.egress[0].ports == [{'port': 443, 'protocol': 'TCP'}]"
+          - "'10.0.0.0/8' in web.spec.egress[0].to[0].ipBlock.except"
+          - "'169.254.0.0/16' in web.spec.egress[0].to[0].ipBlock.except"
+          - api_egress_objects | selectattr('kind', 'equalto', 'FQDNNetworkPolicy') | list | length == 0
+      vars:
+        web: "{{ api_egress_objects | selectattr('metadata.name', 'equalto', 'agentdev-api-egress-web') | first }}"
+
+    - name: Off (api.egress_policy false) renders nothing and removes the objects
+      ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+      vars:
+        api: {oidc_issuer: "https://auth.example.com/", egress_policy: false}
+
+    - name: Nothing rendered when off
+      ansible.builtin.assert:
+        that:
+          - api_egress_objects == []
+          - api_egress_absent | map(attribute='name') | list == ['agentdev-api-egress', 'agentdev-api-egress-web', 'agentdev-api-egress-metadata']
+
+    - name: No API server address fails with a clear message
+      block:
+        - name: Render without addresses
+          ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+          vars:
+            platform: {egress: {fqdn: gke}}
+        - name: Not reached
+          ansible.builtin.fail: {msg: "rendered without API server addresses"}
+      rescue:
+        - name: The message names the setting
+          ansible.builtin.assert:
+            that: ansible_failed_result.msg is search('platform.kube_api_ips')
+
+    - name: A bad api.egress_extra fails
+      block:
+        - name: Render with a bad extra
+          ansible.builtin.include_role: {name: "{{ playbook_dir }}/../roles/api", tasks_from: egress.yml}
+          vars:
+            api: {oidc_issuer: "https://auth.example.com/", egress_extra: ["https://x.example.com"]}
+        - name: Not reached
+          ansible.builtin.fail: {msg: "accepted a bad egress_extra"}
+      rescue:
+        - name: The message names the setting
+          ansible.builtin.assert:
+            that: ansible_failed_result.msg is search('api.egress_extra')
